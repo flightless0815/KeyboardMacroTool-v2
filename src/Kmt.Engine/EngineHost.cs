@@ -1566,9 +1566,8 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
             if (_logTriggers)
             {
-                QueueDiagnostic(
-                    $"扣住 {KeyCatalog.Format(virtualKey)}（组合 [{string.Join("+", _leaderHold.Keys.Select(KeyCatalog.Format))}]）" +
-                    $"：{(decision.Fired ? "已命中" : "等后续按键")}；{LeaderHoldSession.DefaultTimeoutMs / 1000} 秒内无后续则回放");
+                // L3：只写数字，文案由状态线程拼（这里原来要拼 3 段字符串 + 一次 Select）。
+                QueueLeaderHoldDiagnostic(virtualKey, decision.Fired);
             }
         }
 
@@ -1579,11 +1578,8 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             int heldGlobal = decision.HeldMacroIndex >= 0 && decision.HeldMacroIndex < runtime.GlobalIndex.Length
                 ? runtime.GlobalIndex[decision.HeldMacroIndex]
                 : -1;
-            string heldName = heldGlobal >= 0 && heldGlobal < _macroTable.Count ? _macroTable[heldGlobal].Name : "?";
 
-            QueueDiagnostic(
-                $"已扣住 {KeyCatalog.Format(virtualKey)}：宏「{heldName}」已满足，但还有更长的候选，" +
-                "等放开修饰键后按最长结算");
+            QueueHeldForLongerDiagnostic(virtualKey, heldGlobal);
         }
 
         if (decision.Fired)
@@ -1652,9 +1648,8 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
         if (_logTriggers)
         {
-            string downs = string.Join("+", plan.MissingDowns.Select(KeyCatalog.Format));
-            string ups = string.Join("+", plan.ReleasedUps.Select(KeyCatalog.Format));
-            QueueDiagnostic($"没走成宏，把扣住的按键还给系统：补按下 [{downs}]，补松开 [{ups}]");
+            // L3：只记数字（补按下的键 + 补松开的个数），文案在排空时拼。
+            QueueReplayDiagnostic(plan.MissingDowns, plan.ReleasedUps);
         }
     }
 
@@ -1748,6 +1743,28 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     private const int DiagnosticRingSize = 64;
     private const int DiagnosticRingMask = DiagnosticRingSize - 1;
     private readonly string?[] _diagnosticMessage = new string?[DiagnosticRingSize];
+
+    /// <summary>
+    /// 诊断环的**数字形态**（L3，0.2.0）。0.1.5 往里塞拼好的字符串：环是预分配的，字符串不是 ——
+    /// 于是在 leader 扣键、回放、脏抬起这些热路径上仍然每键分配几次。
+    /// 现在这些路径只写 kind + 两个 int + 时刻（外加一小段按槽预分配的键码），
+    /// 文案由状态线程在 HOOK_DIAG 落盘时拼。
+    /// </summary>
+    private readonly int[] _diagKind = new int[DiagnosticRingSize];
+    private readonly int[] _diagA = new int[DiagnosticRingSize];
+    private readonly int[] _diagB = new int[DiagnosticRingSize];
+    private readonly long[] _diagTimeMs = new long[DiagnosticRingSize];
+    private const int MaxDiagKeys = 8;
+    private readonly int[][] _diagKeys = CreateDiagKeySlots();
+    private readonly int[] _diagKeyCount = new int[DiagnosticRingSize];
+
+    private static int[][] CreateDiagKeySlots()
+    {
+        var slots = new int[DiagnosticRingSize][];
+        for (int i = 0; i < slots.Length; i++) slots[i] = new int[MaxDiagKeys];
+        return slots;
+    }
+
     private long _diagnosticHead;
     private long _diagnosticTail;
     private long _diagnosticDrops;
@@ -1757,6 +1774,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     ///
     /// 注意：消息字符串本身是在调用方拼好的（一次小分配）。真正致命的是文件 IO，
     /// 这里换取的是"回调里一个字节都不落盘"；诊断本身都是用户节奏的事件，分配开销可忽略。
+    /// **热路径不要用这个重载** —— 用下面那几个数字形态的（L3）。
     /// </summary>
     private void QueueDiagnostic(string message)
     {
@@ -1767,8 +1785,99 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             return;
         }
 
-        _diagnosticMessage[(int)(head & DiagnosticRingMask)] = message;
+        int slot = (int)(head & DiagnosticRingMask);
+        _diagKind[slot] = 0;   // 0 = 字符串形态
+        _diagnosticMessage[slot] = message;
         Volatile.Write(ref _diagnosticHead, head + 1);
+    }
+
+    /// <summary>诊断种类（L3）：数字形态的条目，文案在排空时按种类拼。</summary>
+    private enum DiagKind
+    {
+        String = 0,
+        LeaderHold = 1,
+        HeldForLonger = 2,
+        ReplayLeaderHold = 3,
+        KeyUpWithoutDown = 4,
+    }
+
+    /// <summary>预留一个数字形态的诊断槽位；环满返回 false（丢弃并技术）。</summary>
+    private bool TryReserveDiag(DiagKind kind, out int slot)
+    {
+        long head = _diagnosticHead;
+        if (head - _diagnosticTail >= DiagnosticRingSize)
+        {
+            Interlocked.Increment(ref _diagnosticDrops);
+            slot = -1;
+            return false;
+        }
+
+        slot = (int)(head & DiagnosticRingMask);
+        _diagKind[slot] = (int)kind;
+        _diagnosticMessage[slot] = null;
+        return true;
+    }
+
+    /// <summary>提交刚填好的数字形态槽位（写 head 之后，读取方才能看到）。</summary>
+    private void CommitDiag(int slot) => Volatile.Write(ref _diagnosticHead, _diagnosticHead + 1);
+
+    /// <summary>leader 扣键（L3）：键码 + 是否已命中 + 当时扣住的组合。</summary>
+    private void QueueLeaderHoldDiagnostic(int virtualKey, bool fired)
+    {
+        if (!TryReserveDiag(DiagKind.LeaderHold, out int slot)) return;
+
+        _diagA[slot] = virtualKey;
+        _diagB[slot] = fired ? 1 : 0;
+        _diagTimeMs[slot] = MonotonicClock.NowMs;
+
+        IReadOnlyList<int> keys = _leaderHold.Keys;
+        int count = Math.Min(keys.Count, MaxDiagKeys);
+        int[] buffer = _diagKeys[slot];
+        for (int i = 0; i < count; i++) buffer[i] = keys[i];
+        _diagKeyCount[slot] = count;
+
+        CommitDiag(slot);
+    }
+
+    /// <summary>已满足但被更长的候选扣住（L3）：键码 + 宏全局下标。</summary>
+    private void QueueHeldForLongerDiagnostic(int virtualKey, int globalMacroIndex)
+    {
+        if (!TryReserveDiag(DiagKind.HeldForLonger, out int slot)) return;
+
+        _diagA[slot] = virtualKey;
+        _diagB[slot] = globalMacroIndex;
+        _diagTimeMs[slot] = MonotonicClock.NowMs;
+        _diagKeyCount[slot] = 0;
+
+        CommitDiag(slot);
+    }
+
+    /// <summary>脏抬起（L3）：键码。</summary>
+    private void QueueKeyUpWithoutDownDiagnostic(int virtualKey)
+    {
+        if (!TryReserveDiag(DiagKind.KeyUpWithoutDown, out int slot)) return;
+
+        _diagA[slot] = virtualKey;
+        _diagTimeMs[slot] = MonotonicClock.NowMs;
+        _diagKeyCount[slot] = 0;
+
+        CommitDiag(slot);
+    }
+
+    /// <summary>回放（L3）：补按下的键写进槽位键表，补松开的键数记在 B 里。</summary>
+    private void QueueReplayDiagnostic(IReadOnlyList<int> missingDowns, IReadOnlyList<int> releasedUps)
+    {
+        if (!TryReserveDiag(DiagKind.ReplayLeaderHold, out int slot)) return;
+
+        int count = Math.Min(missingDowns.Count, MaxDiagKeys);
+        int[] buffer = _diagKeys[slot];
+        for (int i = 0; i < count; i++) buffer[i] = missingDowns[i];
+
+        _diagKeyCount[slot] = count;
+        _diagA[slot] = releasedUps.Count;
+        _diagTimeMs[slot] = MonotonicClock.NowMs;
+
+        CommitDiag(slot);
     }
 
     /// <summary>状态线程上调用：把钩子线程攒下的诊断写进日志。</summary>
@@ -1782,8 +1891,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         while (tail < head)
         {
             int slot = (int)(tail & DiagnosticRingMask);
-            _log.Event("HOOK_DIAG", _diagnosticMessage[slot] ?? "");
+            string text = _diagKind[slot] == 0 ? (_diagnosticMessage[slot] ?? "") : DescribeDiag(slot);
+
+            _log.Event("HOOK_DIAG", text);
             _diagnosticMessage[slot] = null;
+            _diagKind[slot] = 0;
             tail++;
         }
 
@@ -1791,6 +1903,45 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
         long drops = Interlocked.Exchange(ref _diagnosticDrops, 0);
         if (drops > 0) _log.Warn($"钩子诊断日志被丢弃 {drops} 条（状态线程跟不上；计数不受影响）");
+    }
+
+    /// <summary>把数字形态的诊断槽位还原成一句话（只在状态线程上调用，允许分配）。</summary>
+    private string DescribeDiag(int slot)
+    {
+        switch ((DiagKind)_diagKind[slot])
+        {
+            case DiagKind.LeaderHold:
+            {
+                int count = _diagKeyCount[slot];
+                var keys = new string[count];
+                for (int i = 0; i < count; i++) keys[i] = KeyCatalog.Format(_diagKeys[slot][i]);
+                string state = _diagB[slot] == 1 ? "已命中" : "等后续按键";
+                return $"扣住 {KeyCatalog.Format(_diagA[slot])}（组合 [{string.Join("+", keys)}]）" +
+                       $"：{state}；{LeaderHoldSession.DefaultTimeoutMs / 1000} 秒内无后续则回放";
+            }
+
+            case DiagKind.HeldForLonger:
+            {
+                int global = _diagB[slot];
+                string name = global >= 0 && global < _macroTable.Count ? _macroTable[global].Name : "?";
+                return $"已扣住 {KeyCatalog.Format(_diagA[slot])}：宏「{name}」已满足，但还有更长的候选，" +
+                       "等放开修饰键后按最长结算";
+            }
+
+            case DiagKind.ReplayLeaderHold:
+            {
+                int count = _diagKeyCount[slot];
+                var downs = new string[count];
+                for (int i = 0; i < count; i++) downs[i] = KeyCatalog.Format(_diagKeys[slot][i]);
+                return $"没走成宏，把扣住的按键还给系统：补按下 [{string.Join("+", downs)}]，补松开 {_diagA[slot]} 个";
+            }
+
+            case DiagKind.KeyUpWithoutDown:
+                return $"收到未按下按键的释放事件：{KeyCatalog.Format(_diagA[slot])}（键码 {_diagA[slot]}）";
+
+            default:
+                return "";
+        }
     }
 
     /// <summary>日志线程上调用：把环形缓冲里的触发记录格式化后写日志。</summary>
@@ -1845,7 +1996,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         _counters.OnKeyUpWithoutDown();
         if (Interlocked.Decrement(ref _keyUpWithoutDownLogBudget) >= 0)
         {
-            QueueDiagnostic($"收到未按下按键的释放事件：{Kmt.Core.Keys.KeyCatalog.Format(virtualKey)}（键码 {virtualKey}）");
+            QueueKeyUpWithoutDownDiagnostic(virtualKey);   // L3：数字形态，文案在排空时拼
         }
     }
 
