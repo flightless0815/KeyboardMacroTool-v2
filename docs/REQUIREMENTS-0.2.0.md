@@ -77,7 +77,7 @@
 
 | 项 | 判据 |
 |---|---|
-| A0 | 同刻 `status.json.privateBytes` 与 `Get-Process` 的 `PrivateMemorySize64` 差 < 1 MB |
+| A0 | 同刻 `status.json.privateBytes` 与 `Get-Process` 的 `PrivateMemorySize64` 差 < 1 MB。**比较必须在状态文件刚写完的瞬间做**：文件最多滞后一个写入周期（默认 5 s），间隔几秒再读会看到 1–3 MB 的差 —— 那不是缓存旧值，而是这几秒里进程又分配了几 MB（实测：写入瞬间差 0 / 868 / 932 KB；隔几秒读是 1.5–3.1 MB） |
 | A1 | `soak-history.jsonl` 中 `startedAt` 重复组 = 0；连续短档跑多次每次只增一行 |
 | A2 | 慢回调日志行带分段与 GC 次数；`maxCallbackMicros` 语义不变 |
 | S1 | `grep HOOK_RECOVERED` 行数 == `status.json.hookReinstalls` |

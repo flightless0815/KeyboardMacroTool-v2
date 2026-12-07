@@ -433,6 +433,30 @@ harness 的 PLUGINS 段新增原生动作端到端（在目录里、不允许试
 - 24 小时增量 < 5 MB 这条长挂判据由使用者侧跑长档复核（`--report` 的判读提示给的就是
   `privateBytes` 与 `gcHeapLiveBytes` 两项）。
 
+### 13.2b 真机验收（2026-12-07，使用者真实配置）
+
+引擎由使用者自己从打包产物启动（`start-engine.cmd` → `--allow-swallow`）；配置目录就是日常那个
+`C:\ProgramData\KeyboardMacroTool`（4 个应用套 / 16 条宏）。
+
+| 判据 | 实测 |
+|---|---|
+| A0 同刻内存 | 在 `status.json` **写入瞬间**对比：差 **0 KB / 868 KB / 932 KB**（0.1.5 基线是 15.55 vs 40.4 MB） |
+| A0 GC 兜底 | 首次 GC 之前 `committed = live = 3,045,864`（修复前 `committed=0` 而活动堆已 3.3 MB） |
+| A1 记账 | 5 次结束（托盘退出 ×2、用户重启 ×3）各**恰好一行**，`startedAt` 互不相同，退出后无残留标记 |
+| A2 分段耗时 | `回调耗时偏高：10397 微秒 · 分段 解码 654 / 判定 9742 微秒 · GC Gen0/1/2 = 0/0/0` |
+| S1 口径 | `hookInstalls=1 / hookReinstalls=0 / hookPlannedReinstalls=0`，日志 `HOOK_RECOVERED` 0 行 |
+| S6 口径 | `stateResetsByAppSetSwitch=0` / `stateResetsByInvalidation=1`（启动），`keyUpsWithoutDown=0` |
+| S10 托盘重启 | 3 次点击全部正确换手（`ENGINE_RESTART` → `ENGINE_STOP（用户重启）` → 新 `ENGINE_READY`），历史 +1 行/次 |
+| 吞键 | `allowSwallow=true`、`swallowedKeys` 随使用增长（19 → 54）。**直接双击 exe 不带 `--allow-swallow` 时吞键是关的**，这是启动方式的差别，不是回归 |
+| L1 稳态 | 稳态数百次回调全部落在 ≤50 µs 档（单实例 218 次里 211 次） |
+
+**判读方法记录**：`status.json` 最多滞后一个写入周期（默认 5 秒）。在同一秒外对比会看到 1–3 MB 的差，
+那是这 5 秒里进程又分配了几 MB，不是"缓存旧值"。A0 必须在状态写入瞬间采样（或临时 `--status-interval 1`）。
+
+**观察到的现象（4/4 实例复现，未修）**：新实例启动后 1–9 秒的**第一次被判定的按键**要花 6–11 毫秒，
+其中 96% 落在"判定"段、GC 计数为 0 —— 判定路径首次调用的 JIT 预热；之后全部 ≤50 µs。
+稳态不受影响。若将来要消掉，做法是启动时用一组假键把判定路径走一遍（不注入、不触发）。
+
 ### 13.3 边界与已知局限
 
 - **不拆 `EngineHost`**、模板去重（M6）、改 GC 模式、注入探针、改判定语义/最长优先结算、
