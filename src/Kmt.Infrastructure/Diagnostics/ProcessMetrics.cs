@@ -51,14 +51,26 @@ public readonly record struct ProcessMetrics(
         self.Refresh();
 
         int threads;
-        try
+
+        // R6（0.2.0）：Process.Threads 每次都会枚举一遍线程，是空闲期分配的主因之一
+        // （实测 gen0 预算很大，2.7 小时才回收 1 次，于是这点分配全攒在堆上）。
+        // 线程数不可能是"判读关键"，降到 30 秒一档即可。
+        long nowTicks = Environment.TickCount64;
+        if (_threadsAtTicks == 0 || nowTicks - _threadsAtTicks >= ThreadSampleIntervalMs)
         {
-            threads = self.Threads.Count;
+            try
+            {
+                _threads = self.Threads.Count;
+            }
+            catch
+            {
+                _threads = -1;   // 取不到就如实报 -1，不要假装是 0
+            }
+
+            _threadsAtTicks = nowTicks;
         }
-        catch
-        {
-            threads = -1;   // 取不到就如实报 -1，不要假装是 0
-        }
+
+        threads = _threads;
 
         // TotalCommittedBytes 要等**第一次 GC 之后**才被填上（引擎启动后 50 秒都可能一次 Gen0
         // 都没发生 —— 实测），拿它当"已提交"会长期显示 0；而 HeapSizeBytes 又冻结在上一次 GC。
@@ -80,4 +92,10 @@ public readonly record struct ProcessMetrics(
 
     /// <summary>本进程句柄：只取一次，避免每 5 秒重新打开一个进程句柄。</summary>
     private static readonly Process Self = Process.GetCurrentProcess();
+
+    /// <summary>线程数采样间隔（R6）：30 秒一档。</summary>
+    private const long ThreadSampleIntervalMs = 30_000;
+
+    private static int _threads = -1;
+    private static long _threadsAtTicks;
 }

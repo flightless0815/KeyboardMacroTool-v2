@@ -127,6 +127,19 @@ public sealed class IpcEventBus
     /// </summary>
     public long Publish(long monotonicMs, string kind, string payloadJson)
     {
+        // R3（0.2.0）：没有订阅者时只推进序号，**不解析、不克隆**。
+        // 0.1.5 无条件 JsonDocument.Parse + RootElement.Clone()，而"没人听"是最常见的情况
+        // （引擎一直在跑，界面往往没打开）。序号契约不变："不补发"的语义本来就是这么写的。
+        lock (_gate)
+        {
+            if (_subscribers.Count == 0)
+            {
+                long seqOnly = _nextSeq++;
+                Interlocked.Increment(ref _published);
+                return seqOnly;
+            }
+        }
+
         EventMessage message;
         using (var document = JsonDocument.Parse(payloadJson))
         {

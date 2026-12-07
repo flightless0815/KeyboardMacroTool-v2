@@ -18,7 +18,7 @@ public enum LogLevel
 /// </summary>
 public sealed class EngineLog : IDisposable
 {
-    private readonly ConcurrentQueue<string> _queue = new();
+    private readonly ConcurrentQueue<LogEntry> _queue = new();
     private readonly string _directory;
     private readonly string _prefix;
     private int _retainDays;
@@ -113,11 +113,15 @@ public sealed class EngineLog : IDisposable
             return;
         }
 
-        _queue.Enqueue(line);
-        Interlocked.Add(ref _queuedBytes, EstimateBytes(line));
+        // R5（0.2.0）：估算字节只算一次并随行走（原来入队算一次、出队又算一次，同一行两遍）。
+        _queue.Enqueue(new LogEntry(line, estimate));
+        Interlocked.Add(ref _queuedBytes, estimate);
         if (_mirrorToConsole) Console.WriteLine(line);
         _signal.Set();
     }
+
+    /// <summary>队列条目：行文本 + 入队时算好的估算字节（R5）。</summary>
+    private readonly record struct LogEntry(string Line, int Bytes);
 
     /// <summary>一行日志的估算内存（字符本身 + 固定开销）。入队与出队用同一个口径，账才对得上。</summary>
     private static int EstimateBytes(string line) => line.Length * 2 + PerLineOverheadBytes;
@@ -127,14 +131,20 @@ public sealed class EngineLog : IDisposable
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         while (!_stop.IsCancellationRequested)
         {
-            _signal.Wait(250);
+            // R4（0.2.0）：先 Reset 再排空，然后把等待改成无限 —— 排空期间到达的行会 Set 信号，
+            // 下一次 Wait 立即返回（粘性信号），因此不会漏唤醒；空闲时也不再每 250 毫秒醒一次。
             _signal.Reset();
             Drain();
+
+            if (_stop.IsCancellationRequested) break;
+
             if (stopwatch.ElapsedMilliseconds > 30_000)
             {
                 stopwatch.Restart();
                 CleanupOldFiles();
             }
+
+            _signal.Wait();
         }
 
         Drain();
@@ -149,17 +159,25 @@ public sealed class EngineLog : IDisposable
         try
         {
             EnsureWriter();
-            var builder = new StringBuilder();
-            while (_queue.TryDequeue(out string? line))
+
+            // R5（0.2.0）：复用同一个 StringBuilder（原来每批 new 一个），并且每批只 Flush 一次。
+            _builder.Clear();
+            int linesThisBatch = 0;
+            while (_queue.TryDequeue(out LogEntry entry))
             {
-                Interlocked.Add(ref _queuedBytes, -EstimateBytes(line));
-                builder.AppendLine(line);
+                Interlocked.Add(ref _queuedBytes, -entry.Bytes);
+                _builder.AppendLine(entry.Line);
                 lostLines++;
-                if (builder.Length > 64 * 1024) break;
+                linesThisBatch++;
+                if (_builder.Length > 64 * 1024) break;
             }
 
-            _writer?.Write(builder.ToString());
-            _writer?.Flush();
+            if (linesThisBatch > 0)
+            {
+                _writer?.Write(_builder.ToString());
+                _writer?.Flush();
+            }
+
             lostLines = 0;   // 写成功了，这批不算丢
         }
         catch (Exception ex)
@@ -170,6 +188,8 @@ public sealed class EngineLog : IDisposable
             Console.Error.WriteLine("日志写入失败: " + ex.Message);
         }
     }
+
+    private readonly StringBuilder _builder = new(64 * 1024);
 
     private void EnsureWriter()
     {

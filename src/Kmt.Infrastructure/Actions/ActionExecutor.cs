@@ -51,7 +51,7 @@ public sealed class ActionExecutor : IDisposable
     private readonly Action<string>? _log;
 
     private readonly int[] _queue = new int[QueueSize];
-    private readonly AutoResetEvent _signal = new(false);
+    private readonly ManualResetEventSlim _signal = new(false);
     private readonly object _enqueueGate = new();
     private readonly Dictionary<string, int> _failureCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _fused = new(StringComparer.OrdinalIgnoreCase);
@@ -216,7 +216,11 @@ public sealed class ActionExecutor : IDisposable
     {
         while (!_stopping)
         {
-            _signal.WaitOne(200);
+            // R4（0.2.0）：不再每 200 毫秒空转一次。改成粘性信号 + 无限等待：
+            // 先 Reset 再排空，排空期间到达的 Set 会留在信号上（下一次 Wait 立即返回），
+            // 因此既不会漏唤醒、也不会白唤醒（0.1.5 空闲时约 5 次/秒 × 一直）。
+            _signal.Wait();
+            _signal.Reset();
 
             while (true)
             {

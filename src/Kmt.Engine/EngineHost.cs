@@ -140,6 +140,10 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// </summary>
     private volatile bool _stopping;
 
+    /// <summary>会话标记的刷新节流（R1）：默认每 6 次状态写入刷一次（5 秒 → 约 30 秒）。</summary>
+    private const int MarkerRefreshEveryStatusWrites = 6;
+    private int _statusWritesSinceMarker;
+
     /// <summary>
     /// 本进程的启动时间（UTC ticks，S9）。写进会话标记，用来识别"同一个 pid 换了进程"，
     /// 否则 PID 复用会让一段已经结束的会话看起来还活着。取不到就为 0（跳过校验）。
@@ -2257,8 +2261,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
                 // 顺手把进度刷进会话标记：被强杀（断电、任务管理器）时，它是唯一能说明"跑到哪儿了"的线索。
                 // A1：停止流程一旦开始就**不再刷新** —— 否则 ClearRunning 之后又被写回来。
-                if (!_stopping)
+                // R1：刷新节流到每 6 拍（默认 5 秒 → 约 30 秒一次）。标记只用于"被强杀时补记"，
+                // 强杀最多丢 30 秒进度，而写入次数从每天 17280 次降到 2880 次。
+                if (!_stopping && ++_statusWritesSinceMarker >= MarkerRefreshEveryStatusWrites)
                 {
+                    _statusWritesSinceMarker = 0;
                     SessionHistoryStore.UpdateRunning(
                         _options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt, snapshot,
                         _processStartTicks);

@@ -857,13 +857,27 @@ public sealed class InputHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// Raw Input 解码缓冲（R2，0.2.0）。只在输入线程上分配与释放 —— 0.1.5 每个 WM_INPUT
+    /// 都要 AllocHGlobal/FreeHGlobal 一次，那是和钩子回调同一条线程上的非托管堆往返。
+    /// </summary>
+    private IntPtr _rawInputBuffer;
+
+    private const int RawInputBufferSize = 64;
+
     private void OnRawInput(IntPtr hRawInput)
     {
         try
         {
-            uint size = 64;
-            IntPtr buffer = Marshal.AllocHGlobal((int)size);
-            try
+            // R2（0.2.0）：缓冲提升为实例字段。0.1.5 每个 WM_INPUT 都 AllocHGlobal/FreeHGlobal 一次，
+            // 而这条路径和钩子回调跑在同一条线程上（非托管堆往返会直接算进按键延迟）。
+            if (_rawInputBuffer == IntPtr.Zero)
+            {
+                _rawInputBuffer = Marshal.AllocHGlobal(RawInputBufferSize);
+            }
+
+            uint size = RawInputBufferSize;
+            IntPtr buffer = _rawInputBuffer;
             {
                 uint written = NativeMethods.GetRawInputData(
                     hRawInput,
@@ -938,10 +952,6 @@ public sealed class InputHost : IDisposable
                 // 只靠 2 秒定时器的话，钩子失效后到达的"第一个事件"会被漏掉；而且如果期间无人按键，
                 // 看门狗根本没有可比对的信号 —— 这正是卡键恢复场景一开始测不过的原因。
                 CheckHookLiveness();
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buffer);
             }
         }
         catch (Exception ex)
@@ -1188,6 +1198,11 @@ public sealed class InputHost : IDisposable
     {
         try
         {
+            if (_rawInputBuffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_rawInputBuffer);
+                _rawInputBuffer = IntPtr.Zero;
+            }
             if (_hook.IsInstalled)
             {
                 _hook.Uninstall();

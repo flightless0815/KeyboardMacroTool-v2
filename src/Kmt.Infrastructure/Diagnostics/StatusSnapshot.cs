@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Buffers;
 
 namespace Kmt.Infrastructure.Diagnostics;
 
@@ -233,10 +234,27 @@ public sealed class StatusSnapshot
             LastError = lastError,
         };
 
+    /// <summary>
+    /// 每个线程一个复用缓冲（R1，0.2.0）：0.1.5 每次都 JsonSerializer.Serialize 出一整个字符串
+    /// 再交给 File.WriteAllText（等价于再转一遍 UTF-8），一天 17280 次。改成直接写 UTF-8 字节，
+    /// 仍然保留 temp + 原子改名（崩溃不会写坏）。
+    /// </summary>
+    [ThreadStatic]
+    private static System.Buffers.ArrayBufferWriter<byte>? _saveBuffer;
+
     public void Save(string path)
     {
         string tempPath = path + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(this, WriteOptions));
+
+        System.Buffers.ArrayBufferWriter<byte> buffer = _saveBuffer ??= new System.Buffers.ArrayBufferWriter<byte>(64 * 1024);
+        buffer.Clear();
+
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = false }))
+        {
+            JsonSerializer.Serialize(writer, this, WriteOptions);
+        }
+
+        File.WriteAllBytes(tempPath, buffer.WrittenSpan.ToArray());
         File.Move(tempPath, path, overwrite: true);
     }
 
