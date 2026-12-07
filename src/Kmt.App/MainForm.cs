@@ -233,6 +233,13 @@ internal sealed class MainForm : Form, IHotkeyRecordingHost
         _save.Enabled = _busy == 0;
         _reload.Enabled = _busy == 0;
         _macrosActive.Enabled = _busy == 0 && _engine.State == IpcConnectionState.Connected;
+
+        // 忙碌一结束必须把顶栏文字落定（实测缺陷：启动时"连接引擎""读动作目录""拉状态"
+        // 三条后台通信并发，_busy 从 2→1→0；最后一个完成的是"读动作目录"，而它的完成回调
+        // 只调本方法、不调 UpdateDirtyLabel —— 于是顶栏那行"正在与引擎通信…"一直留在灰色，
+        // 直到下一次 5 秒定时刷新走到 ApplyState 才变成"已保存"。
+        // 表现是"界面打开后要四五秒才显示已连接"，而实际连接只有约 0.1 秒。
+        UpdateDirtyLabel();
     }
 
     /// <summary>
