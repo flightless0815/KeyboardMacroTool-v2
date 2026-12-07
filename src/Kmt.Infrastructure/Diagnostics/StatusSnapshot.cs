@@ -343,6 +343,8 @@ public sealed class StatusSnapshot
         builder.AppendLine("  - 内存看『私有』：达标线是 24 小时增量 < 5 MB 且曲线收敛（工作集含共享程序集页，只作参考）。");
         builder.AppendLine("  - 『GC 堆已提交』长期上涨而『活动』平稳 = 堆棘轮/碎片（分配 churn 造成，正常）；");
         builder.AppendLine("    两者同步上涨才可能是对象被真的持有（泄漏）—— 这时看日志里谁在周期性分配。");
+        builder.AppendLine("  - 『GC 已提交』若等于『活动』且 Gen0 还是 0，说明进程还没发生过任何 GC（0.2.0 实机观测：");
+        builder.AppendLine("    启动 8 秒后两者都是 0，而活动堆已 3.3 MB）—— 此时以『活动』为准，等第一次 GC 后才会分开。");
         builder.AppendLine("  - 『看门狗误判抑制』不为 0 是正常的：空闲后第一次按键时 Raw Input 可能先于钩子回调到达，");
         builder.AppendLine("    此时钩子静默但 Raw 事件不足 3 个，判定证据不足，只有连续证据才重装。");
         builder.AppendLine("  - 『看门狗突发抑制』不为 0 同样是正常的：回到电脑前的头几个键会形成一次突发（200–500 ms），");

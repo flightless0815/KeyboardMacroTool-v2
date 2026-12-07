@@ -72,17 +72,21 @@ public readonly record struct ProcessMetrics(
 
         threads = _threads;
 
-        // TotalCommittedBytes 要等**第一次 GC 之后**才被填上（引擎启动后 50 秒都可能一次 Gen0
-        // 都没发生 —— 实测），拿它当"已提交"会长期显示 0；而 HeapSizeBytes 又冻结在上一次 GC。
-        // 两者互补：优先用真正实时的 TotalCommittedBytes，未填上时回落到 HeapSizeBytes。
+        // TotalCommittedBytes 要等**第一次 GC 之后**才被填上；HeapSizeBytes 也是"上一次 GC 的快照"，
+        // 于是进程刚起来、还没发生过任何 GC 时**两者都是 0**（0.2.0 实机验收第一手观测：
+        // 启动 8 秒后 committed=0 而活动堆已经 3.3 MB）。
+        // 这与 0.1.5 报告里"长期显示 0"是同一个坑，所以兜底再退一层：拿活动堆当"至少提交了这么多"。
+        // **判读口径**：committed < live 就说明还没发生过 GC，此时以 gcHeapLiveBytes 为准。
         long committed = info.TotalCommittedBytes;
         if (committed <= 0) committed = info.HeapSizeBytes;
+        long live = GC.GetTotalMemory(forceFullCollection: false);
+        if (committed < live) committed = live;
 
         return new ProcessMetrics(
             self.WorkingSet64,
             self.PrivateMemorySize64,
             committed,
-            GC.GetTotalMemory(forceFullCollection: false),
+            live,
             loh,
             GC.CollectionCount(0),
             GC.CollectionCount(1),
