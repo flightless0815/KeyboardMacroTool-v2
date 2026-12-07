@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Kmt.Contracts.Actions;
 
@@ -53,6 +54,11 @@ public sealed class OpenAppModule : IPluginModule
                     Hint: "启动慢的程序（大型程序 这类）用得上：在这个时间内没启动完不算失败。" +
                           "留空按 10000 处理。",
                     Min: MinTimeoutMs, Max: MaxTimeoutMs),
+
+                new ActionFieldDescriptor("elevate", "以管理员身份启动", ActionFieldType.Boolean,
+                    DefaultValue: ActionJson.Of(false), Group: "目标",
+                    Hint: "勾上：用管理员身份启动（会弹 UAC）。启动「要求管理员权限」的程序时必须勾它，" +
+                          "或者改用提权后的引擎（托盘菜单「以管理员身份重启」）—— 那样连 UAC 都不用弹。"),
             });
 
         /// <summary>本次执行允许用多久（宿主取 max(全局超时, 这个值)；由动作声明的超时不计入熔断）。</summary>
@@ -147,6 +153,8 @@ public sealed class OpenAppModule : IPluginModule
 
         public Task ExecuteAsync(IActionContext context, ActionParameters parameters, CancellationToken cancellationToken)
         {
+            bool elevate = parameters.GetBool("elevate");
+
             foreach (string line in Split(parameters.GetString("launches")))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -156,10 +164,41 @@ public sealed class OpenAppModule : IPluginModule
                 string args = separator < 0 ? "" : line[(separator + 1)..].Trim();
 
                 if (path.Length == 0) continue;
-                context.Launch(path, args);
+
+                if (elevate) LaunchElevated(context, path, args);
+                else context.Launch(path, args);
             }
 
             return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 以管理员身份启动（runas，会弹 UAC）。
+        ///
+        /// 为什么放在插件里而不扩 <see cref="IActionContext"/>：宿主的契约只提供"启动一个程序"，
+        /// 而"带 runas 动词启动"是 BCL 的 <see cref="ProcessStartInfo.Verb"/>（不是 P/Invoke、
+        /// 也不涉及输入注入）；为它扩契约会让宿主与所有自测替身一起改 —— 不值得（0.1.5.1 的取舍）。
+        /// </summary>
+        private static void LaunchElevated(IActionContext context, string path, string arguments)
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = path,
+                Arguments = arguments ?? "",
+                UseShellExecute = true,
+                Verb = "runas",
+            };
+
+            try
+            {
+                Process.Start(info);
+                context.Log($"以管理员身份启动：{path}");
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                throw new InvalidOperationException(
+                    $"「{System.IO.Path.GetFileName(path)}」的管理员授权被取消（UAC）：这次没有启动。", ex);
+            }
         }
 
         private static IReadOnlyList<string> Split(string? text) =>

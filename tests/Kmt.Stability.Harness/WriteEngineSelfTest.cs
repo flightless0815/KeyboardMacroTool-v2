@@ -196,6 +196,37 @@ internal static class WriteEngineSelfTest
                 ok &= Check(floodLog.DroppedMessages > 0,
                     $"超出预算时应丢弃并计数（实际丢弃 {floodLog.DroppedMessages} 行）");
             }
+
+            // ---- 12) 提权入口的纯函数（0.1.5.1）：计划任务参数、XML 解析、重启参数引号 ----
+            // 注册计划任务本身需要提权，测试里**不真注册**；这里钉住的是"命令怎么拼、结果怎么读"。
+            string createArguments = Kmt.App.ElevatedAutostart.BuildCreateArguments("\"C:\\t\\Kmt.Engine.exe\" --allow-swallow");
+            ok &= Check(createArguments.Contains("/SC ONLOGON") && createArguments.Contains("/RL HIGHEST") &&
+                        createArguments.Contains("/F"),
+                "计划任务创建参数必须写明「登录触发」与「最高权限」（这才是跳过 UAC 的关键）");
+            ok &= Check(createArguments.Contains(Kmt.App.ElevatedAutostart.TaskName), "创建参数里要带任务名");
+
+            const string sampleTaskXml =
+                "<Task version=\"1.2\"><Principals><Principal id=\"Author\"><RunLevel>Highest</RunLevel></Principal></Principals>" +
+                "<Actions><Exec><Command>C:\\t\\Kmt.Engine.exe</Command><Arguments>--allow-swallow</Arguments></Exec></Actions></Task>";
+            Kmt.App.ElevatedAutostart.Status task = Kmt.App.ElevatedAutostart.ParseTaskXml(sampleTaskXml);
+            ok &= Check(task.Exists && task.Highest && task.Command.EndsWith("Kmt.Engine.exe", StringComparison.OrdinalIgnoreCase),
+                "计划任务 XML 要能解析出命令与「最高权限」");
+            ok &= Check(task.PointsAt("C:\\t\\Kmt.Engine.exe"), "任务指向同一个 exe 时要认得出来");
+            ok &= Check(!task.PointsAt("D:\\other\\Kmt.Engine.exe"), "任务指向别的副本时不能认成同一个");
+            ok &= Check(!Kmt.App.ElevatedAutostart.ParseTaskXml("not xml").Exists,
+                "任务定义坏掉时应判为『未安装』并给出原因，而不是抛异常");
+
+            ok &= Check(Kmt.Engine.ElevatedRestart.Quote("plain") == "plain", "无空白/引号的参数不加引号");
+            ok &= Check(Kmt.Engine.ElevatedRestart.Quote("C:\\my dir\\x") == "\"C:\\my dir\\x\"",
+                "含空格的参数要加引号（否则重启后 config-dir 会被拆成两个参数）");
+
+            string restartCommand = Kmt.Engine.ElevatedRestart.BuildHelperCommand("C:\\t\\Kmt.Engine.exe",
+                new[] { "--allow-swallow", "--profile", "my profile" }, 4321);
+            ok &= Check(restartCommand.Contains("Wait-Process -Id 4321"),
+                "重启助手必须先等旧进程退出（否则新实例会撞单实例互斥量直接退出）");
+            ok &= Check(restartCommand.Contains("-Verb RunAs"), "重启助手要以管理员身份启动");
+            ok &= Check(restartCommand.Contains("--allow-swallow") && restartCommand.Contains("my profile"),
+                "原参数（含吞键与实例名）要原样带过去");
         }
         finally
         {

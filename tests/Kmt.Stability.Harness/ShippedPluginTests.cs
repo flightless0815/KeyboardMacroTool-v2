@@ -102,9 +102,9 @@ internal static class ShippedPluginTests
 
         ActionDescriptor? openApp = catalog.Find("open_app");
         ok &= Check(openApp is { AllowTryRun: false }, "open_app 不允许试运行（试运行会真的启动程序）");
-        ok &= Check(openApp?.Fields.Count == 2 && openApp.Fields[0].Key == "launches" &&
+        ok &= Check(openApp?.Fields.Count == 3 && openApp.Fields[0].Key == "launches" &&
                     openApp.Fields[0].Type == ActionFieldType.MultilineText && openApp.Fields[0].Required,
-            "open_app 的字段：launches / 多行文本 / 必填（外加 timeoutMs）");
+            "open_app 的字段：launches / 多行文本 / 必填（外加 timeoutMs 与 elevate）");
         ok &= Check(openApp?.Fields[0].Hint?.Contains('|') == true, "open_app 要在提示里写清「路径|参数」的写法");
 
         // 等待上限（0.1.5）：启动慢的程序被 2 秒全局超时误判成"插件失败"、连续 5 次就熔断 ——
@@ -115,6 +115,15 @@ internal static class ShippedPluginTests
             "open_app 的 timeoutMs：整数 / 非必填 / 范围 1000–60000（默认 10000）");
         ok &= Check(openAppTimeout?.DefaultValue?.GetInt32() == 10000,
             $"timeoutMs 的默认值应是 10000（实际 {openAppTimeout?.DefaultValue?.GetInt32()}）");
+
+        // 以管理员身份启动（0.1.5.1）：真机日志里 4 次「操作已被用户取消」都是「需提权的程序 + 非提权引擎」，
+        // 所以这个开关必须有、默认关、提示要写清该怎么办。
+        ActionFieldDescriptor? openAppElevate = openApp?.Fields.FirstOrDefault(field => field.Key == "elevate");
+        ok &= Check(openAppElevate is { Type: ActionFieldType.Boolean, Required: false },
+            "open_app 的 elevate：布尔 / 非必填（默认不勾 = 与 0.1.5 行为一致）");
+        ok &= Check(openAppElevate?.DefaultValue?.GetBoolean() == false, "elevate 的默认值必须是 false");
+        ok &= Check(openAppElevate?.Hint?.Contains("管理员") == true,
+            "elevate 的提示要说明它是以管理员身份启动（会弹 UAC）");
 
         IMacroAction? openAppAction = catalog.FindAction("open_app");
         ok &= Check(openAppAction is IActionTimeoutBudget,

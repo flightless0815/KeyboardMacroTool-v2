@@ -546,7 +546,21 @@ public sealed class ActionExecutor : IDisposable
                 UseShellExecute = true,
             };
 
-            Process.Start(info);
+            try
+            {
+                Process.Start(info);
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                // 1223 = ERROR_CANCELLED：这个程序要求管理员权限（manifest 写的是 requireAdministrator），
+                // 系统弹出 UAC 而它被取消（或无人确认）—— 真机日志里曾经只留下"操作已被用户取消"，
+                // 使用者看不出该怎么办。这里换成一句能直接照做的话（0.1.5.1）。
+                throw new InvalidOperationException(
+                    $"「{System.IO.Path.GetFileName(path)}」要求管理员权限：系统弹出的 UAC 被取消或未确认。" +
+                    "三种做法任选：① 在 UAC 弹窗上点「是」；② 在该动作的参数里勾上「以管理员身份启动」" +
+                    "（由 runas 启动，每次都会弹 UAC）；③ 用托盘的「以管理员身份重启」把引擎本身提权" +
+                    "（之后启动这类程序不再弹 UAC）。", ex);
+            }
         }
 
         public void Log(string message) => _log?.Invoke("[plugin] " + message);

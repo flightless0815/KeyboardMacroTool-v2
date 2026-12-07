@@ -59,6 +59,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_macrosActiveItem);
         menu.Items.Add("打开日志目录", null, (_, _) => OpenLogDirectory());
         menu.Items.Add("重新加载配置", null, (_, _) => ReloadConfig());
+        menu.Items.Add("以管理员身份重启（会弹 UAC）", null, (_, _) => RestartElevated());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出引擎", null, (_, _) => ExitEngine());
 
@@ -357,6 +358,42 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             MessageBox.Show("重新加载配置失败：" + ex.Message, "KMT 引擎", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    /// <summary>
+    /// 「以管理员身份重启」（0.1.5.1）：先确认 —— 取消 UAC 的结果是"没有引擎在跑"；
+    /// 确认后由 helper 等本进程退出，再以管理员身份启动同一个 exe（原参数原样带过去）。
+    /// 提权能解决"启动需提权的程序"与"对提权窗口注入/吞键"，但**解决不了 UAC 安全桌面期间的输入**。
+    /// </summary>
+    private void RestartElevated()
+    {
+        string exe = Environment.ProcessPath ?? "";
+        if (exe.Length == 0)
+        {
+            Notify("无法以管理员身份重启", "拿不到引擎可执行文件路径", ToolTipIcon.Error);
+            return;
+        }
+
+        string[] current = Environment.GetCommandLineArgs();
+        string[] arguments = current.Length > 1 ? current[1..] : Array.Empty<string>();
+
+        DialogResult answer = MessageBox.Show(
+            "将以管理员身份重启引擎（会弹一次 UAC）。\n\n" +
+            "· 提权后 plugins\\ 里的插件也以管理员身份运行（见 docs\\ELEVATED-MODE.md）\n" +
+            "· UAC 安全桌面（凭据提示）期间的按键仍然看不到 —— 提权也解决不了这一条\n" +
+            "· 如果取消 UAC，引擎会保持已退出状态（需要手动再启动一次）\n\n" +
+            "继续吗？",
+            "KMT 引擎", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+
+        if (answer != DialogResult.OK) return;
+
+        if (!ElevatedRestart.TryRestartElevated(exe, arguments, Environment.ProcessId, out string error))
+        {
+            Notify("无法以管理员身份重启", error, ToolTipIcon.Error);
+            return;
+        }
+
+        ExitEngine();
     }
 
     private void ExitEngine()

@@ -59,6 +59,15 @@ internal sealed class StatusPane : UserControl
     /// <summary>"将启动：&lt;exe&gt; &lt;参数&gt;" —— 陈旧路径正是踩过坑的地方，必须看得见。</summary>
     private readonly Label _autostartHint = new() { AutoSize = true, ForeColor = Theme.Muted };
 
+    /// <summary>
+    /// 「以管理员身份自启（跳过 UAC）」（0.1.5.1）：走计划任务（RunLevel Highest），勾选/取消时界面
+    /// **提权一次**（UAC 弹一次），之后开机启动不再弹 UAC。
+    /// 它与上面的 HKCU\Run 条目**互斥** —— 两个都开等于开机启动两次（同实例名会互相抢单实例互斥量）。
+    /// </summary>
+    private readonly CheckBox _autostartAdmin = new() { Text = "以管理员身份自启（跳过 UAC，走计划任务）", AutoSize = true };
+
+    private readonly Label _autostartAdminHint = new() { AutoSize = true, ForeColor = Theme.Muted };
+
     /// <summary>清理旧版本残留（v1 的 KeyboardMacroTool、挂机时代的 KmtEngineSoak、指向旧副本的条目）。</summary>
     private readonly Button _cleanAutostart = new() { Text = "清理旧版本自启动残留…", AutoSize = true };
     private readonly NumericUpDown _retainDays = new() { Minimum = 1, Maximum = 365, Width = 70 };
@@ -115,6 +124,8 @@ internal sealed class StatusPane : UserControl
         AddAdvanced(advancedGrid, _logTriggers);
         AddAdvanced(advancedGrid, _autostart);
         AddAdvanced(advancedGrid, _autostartHint);
+        AddAdvanced(advancedGrid, _autostartAdmin);
+        AddAdvanced(advancedGrid, _autostartAdminHint);
         AddAdvanced(advancedGrid, _cleanAutostart);
         AddAdvanced(advancedGrid, "日志保留天数", _retainDays);
         AddAdvanced(advancedGrid, "记录按键条数", _traceKeys);
@@ -152,6 +163,7 @@ internal sealed class StatusPane : UserControl
 
         // 自启动**不进草稿**：勾选即写注册表（文案里已写明"不属于配置"）。
         _autostart.CheckedChanged += (_, _) => ToggleAutostart();
+        _autostartAdmin.CheckedChanged += (_, _) => ToggleAdminAutostart();
         _cleanAutostart.Click += (_, _) => CleanLegacyAutostart();
 
         _retainDays.ValueChanged += (_, _) => EditSettings(s => s.LogRetainDays = (int)_retainDays.Value);
@@ -345,6 +357,24 @@ internal sealed class StatusPane : UserControl
                 ? "勾选后立即写入当前用户的启动项（不需要管理员）:\n" + command
                 : "注册表里现在是:\n" + installed);
             _tips.SetToolTip(_autostartHint, installed ?? command);
+
+            // 「以管理员身份自启」的状态以**计划任务的实际值**为准（同样不缓存判断，只缓存查询 5 秒）。
+            ElevatedAutostart.Status admin = ElevatedAutostart.QueryCached();
+            _autostartAdmin.Checked = admin.Exists;
+            string adminExe = EngineExePath ?? "";
+            _autostartAdminHint.Text = !admin.Exists
+                ? (admin.Error.Length > 0 ? admin.Error : "未启用（勾选时弹一次 UAC，之后开机不再弹）")
+                : !admin.Highest
+                    ? $"已启用，但**不是最高权限**：{Shorten(admin.Command)}"
+                    : admin.PointsAt(adminExe)
+                        ? $"已启用（最高权限）：{Shorten(admin.Command + " " + admin.Arguments)}"
+                        : $"已启用但指向别处：{Shorten(admin.Command)}（勾选一次会改指到当前这份）";
+            _tips.SetToolTip(_autostartAdmin,
+                "以管理员身份、且开机不弹 UAC：用一条计划任务（RunLevel Highest）实现。\n" +
+                $"任务名：{ElevatedAutostart.TaskName}\n" +
+                "与上面那条 HKCU 启动项二选一（两个都开等于开机启动两次）。\n" +
+                "提权后 plugins\\ 里的插件也以管理员身份运行 —— 见 docs/ELEVATED-MODE.md。");
+            _tips.SetToolTip(_autostartAdminHint, admin.Exists ? admin.Describe() : admin.Error);
         }
         finally
         {
@@ -398,6 +428,61 @@ internal sealed class StatusPane : UserControl
 
             SetStatusLine($"已关闭开机自启动（{name}）");
             AppLog.Info($"开机自启动已删除：{name}");
+        }
+
+        RefreshAutostart();
+    }
+
+    /// <summary>
+    /// 勾选/取消「以管理员身份自启」：注册/删除计划任务（**会弹一次 UAC**）。
+    /// 与 HKCU\Run 互斥：勾这个就顺手把那条删掉并说明；取消时不自动打开另一条（避免偷偷改别的东西）。
+    /// </summary>
+    private void ToggleAdminAutostart()
+    {
+        if (_binding) return;
+
+        string exe = EngineExePath ?? "";
+        if (_autostartAdmin.Checked && (exe.Length == 0 || !System.IO.File.Exists(exe)))
+        {
+            ReportAutostartFailure("找不到引擎可执行文件：" + (exe.Length == 0 ? "(界面没拿到路径)" : exe));
+            return;
+        }
+
+        ElevatedAutostart.InvalidateCache();
+
+        if (_autostartAdmin.Checked)
+        {
+            string command = AutostartEntry.BuildCommand(exe, Profile, EngineConfigDirectory);
+            if (!ElevatedAutostart.Install(command, out string error))
+            {
+                ReportAutostartFailure("设置「以管理员身份自启」失败：" + error);
+                return;
+            }
+
+            // 互斥：把 HKCU\Run 那条删掉（否则开机启动两次）。
+            string name = AutostartEntry.NameFor(Profile);
+            string? legacy = AutostartEntry.Read(name);
+            string exclusiveNote = "";
+            if (legacy is not null)
+            {
+                exclusiveNote = AutostartEntry.Delete(name, out string? deleteError)
+                    ? "，并已关闭上面那条普通启动项（两者互斥）"
+                    : $"（提示：普通启动项 {name} 还在，建议手动取消勾选：{deleteError}）";
+            }
+
+            SetStatusLine($"已启用以管理员身份自启（计划任务 {ElevatedAutostart.TaskName}）{exclusiveNote}");
+            AppLog.Info($"以管理员身份自启已写入计划任务：{command}");
+        }
+        else
+        {
+            if (!ElevatedAutostart.Remove(out string error))
+            {
+                ReportAutostartFailure("取消「以管理员身份自启」失败：" + error);
+                return;
+            }
+
+            SetStatusLine($"已取消以管理员身份自启（计划任务 {ElevatedAutostart.TaskName}）");
+            AppLog.Info("以管理员身份自启的计划任务已删除");
         }
 
         RefreshAutostart();

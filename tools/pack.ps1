@@ -104,6 +104,10 @@ Copy-Item (Join-Path $docs 'CHANGELOG.md') (Join-Path $stage 'VERSION.md') -Forc
 # to extend this tool starts, and that README points here for the full contract.
 Copy-Item (Join-Path $docs 'PLUGIN-AUTHORING.md') (Join-Path $stage 'PLUGIN-AUTHORING.md') -Force
 
+# Elevated-mode guide travels too: 0.1.5.1 added the "run as administrator" entry points (elevated
+# autostart task + tray restart); the capability matrix and the plugin risk note belong in the package.
+Copy-Item (Join-Path $docs 'ELEVATED-MODE.md') (Join-Path $stage 'ELEVATED-MODE.md') -Force
+
 # VERSION is generated from Directory.Build.props: the version has exactly one source of truth.
 Set-Content -Path (Join-Path $stage 'VERSION') -Value $version -Encoding ASCII -NoNewline
 
