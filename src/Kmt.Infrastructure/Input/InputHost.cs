@@ -61,6 +61,24 @@ public sealed class InputHost : IDisposable
     private readonly RuntimeCounters _counters;
     private readonly InputHostOptions _options;
 
+    /// <summary>
+    /// 时间源（0.2.0 层 0 接缝）：生产环境是 <see cref="MonotonicClockSource"/>，与 0.1.5 的静态调用等价；
+    /// 测试里换成可手动推进的假时钟，才能断言"回调某一段花了多久""回放事件排在哪一毫秒"。
+    /// </summary>
+    private readonly IClock _clock;
+
+    /// <summary>
+    /// 注入器（0.2.0 层 0 接缝）：生产环境是 <see cref="SendInputSink"/>；
+    /// 测试里换成会抛异常的假注入器，才能覆盖 S7（回放失败不能把键永久留在按下状态）。
+    /// </summary>
+    private readonly IInputSink _sink;
+
+    /// <summary>
+    /// 钩子（0.2.0 层 0 接缝）：生产环境是直连 Win32 的实现；
+    /// 测试里换成假钩子，才能覆盖 S1（计划内重装 vs 被系统摘除）、S2（首装失败）、S3（重建）。
+    /// </summary>
+    private readonly IHotkeyHook _hook;
+
     private readonly ManualResetEventSlim _ready = new(false);
     private readonly PressedKeys _swallowedDown = new();
 
@@ -80,9 +98,7 @@ public sealed class InputHost : IDisposable
 
     private Thread? _thread;
     private IntPtr _hwnd = IntPtr.Zero;
-    private IntPtr _hookId = IntPtr.Zero;
     private NativeMethods.WndProcDelegate? _wndProc;   // 必须持有强引用，否则会被 GC 回收
-    private NativeMethods.LowLevelKeyboardProc? _hookProc;
     private ushort _classAtom;
     private volatile bool _stopping;
 
@@ -133,11 +149,35 @@ public sealed class InputHost : IDisposable
     private string? _lastError;
     private string _reinstallReason = "";
 
-    public InputHost(EngineLog log, RuntimeCounters counters, InputHostOptions? options = null)
+    /// <param name="log">引擎日志。</param>
+    /// <param name="counters">运行时计数。</param>
+    /// <param name="options">输入宿主选项。</param>
+    /// <param name="clock">
+    /// 时间源接缝；传 <c>null</c> 用 <see cref="MonotonicClockSource.Instance"/>（与 0.1.5 行为一致）。
+    /// 生产代码一律不传，只有接缝用例会传假时钟。
+    /// </param>
+    /// <param name="sink">
+    /// 注入器接缝；传 <c>null</c> 用 <see cref="SendInputSink.Instance"/>（与 0.1.5 行为一致）。
+    /// 生产代码一律不传，只有接缝用例会传假注入器。
+    /// </param>
+    /// <param name="hook">
+    /// 钩子接缝；传 <c>null</c> 用直连 Win32 的实现（与 0.1.5 行为一致）。
+    /// 生产代码一律不传，只有接缝用例会传假钩子。
+    /// </param>
+    public InputHost(
+        EngineLog log,
+        RuntimeCounters counters,
+        InputHostOptions? options = null,
+        IClock? clock = null,
+        IInputSink? sink = null,
+        IHotkeyHook? hook = null)
     {
         _log = log;
         _counters = counters;
         _options = options ?? new InputHostOptions();
+        _clock = clock ?? MonotonicClockSource.Instance;
+        _sink = sink ?? SendInputSink.Instance;
+        _hook = hook ?? new Win32HotkeyHook();
     }
 
     /// <summary>按键事件回调：(虚拟键码, 是否按下) → 是否要求吞掉该键。在输入线程上同步调用，必须快。</summary>
@@ -163,7 +203,7 @@ public sealed class InputHost : IDisposable
     /// </summary>
     public event Action<double, int>? SlowCallback;
 
-    public bool IsHookInstalled => _hookId != IntPtr.Zero;
+    public bool IsHookInstalled => _hook.IsInstalled;
 
     public long LastHookEventMs => Interlocked.Read(ref _lastHookEventMs);
 
@@ -188,13 +228,13 @@ public sealed class InputHost : IDisposable
         {
             _swallowedDown.Remove(virtualKey);
             NoteReplayEcho(virtualKey, isDown: true);
-            InputInjector.KeyDown(virtualKey);
+            _sink.KeyDown(virtualKey);
         }
 
         foreach (int virtualKey in releasedUps)
         {
             NoteReplayEcho(virtualKey, isDown: false);
-            InputInjector.KeyUp(virtualKey);
+            _sink.KeyUp(virtualKey);
         }
     }
 
@@ -203,13 +243,13 @@ public sealed class InputHost : IDisposable
         int slot = _replayEchoCursor++ & (ReplayEchoCapacity - 1);
         _replayEchoKey[slot] = virtualKey;
         _replayEchoKind[slot] = isDown ? 1 : 2;
-        _replayEchoMs[slot] = MonotonicClock.NowMs;
+        _replayEchoMs[slot] = _clock.NowMs;
     }
 
     /// <summary>这个注入事件是不是我们自己刚回放出去的？是则消费掉记录并返回 true。</summary>
     private bool ConsumeReplayEcho(int virtualKey, bool isDown)
     {
-        long now = MonotonicClock.NowMs;
+        long now = _clock.NowMs;
         int wanted = isDown ? 1 : 2;
 
         for (int i = 0; i < ReplayEchoCapacity; i++)
@@ -283,10 +323,9 @@ public sealed class InputHost : IDisposable
 
     private void DropHookForTest()
     {
-        if (_hookId != IntPtr.Zero)
+        if (_hook.IsInstalled)
         {
-            NativeMethods.UnhookWindowsHookEx(_hookId);
-            _hookId = IntPtr.Zero;
+            _hook.Uninstall();
             _swallowedDown.Clear();
         }
 
@@ -298,7 +337,6 @@ public sealed class InputHost : IDisposable
         try
         {
             _wndProc = WindowProc;
-            _hookProc = HookCallback;
 
             var wndClass = new NativeMethods.WndClassEx
             {
@@ -338,7 +376,7 @@ public sealed class InputHost : IDisposable
             // 为什么在启动时就写：桌面探测是判定"钩子是否真的失明"的前提（锁屏/UAC/会话切换期间
             // 输入本来就不会送给我们的钩子），探测本身出问题（打不开、名字取不到）必须能在真机日志里
             // 一眼看到，而不是等某次判定出错才发现。顺带把探测缓存预热上。
-            InputDesktopIsOurs(MonotonicClock.NowMs);
+            InputDesktopIsOurs(_clock.NowMs);
             _log.Event("INPUT_DESKTOP",
                 $"输入桌面={_desktopDescription}；会话={(InputDesktopProbe.IsRemoteSession() ? "远程" : "本地")}；" +
                 "锁屏/UAC/会话切换期间不做存活判定，回到本桌面时主动重装钩子");
@@ -389,26 +427,16 @@ public sealed class InputHost : IDisposable
 
     private void InstallHook(string reason, HookInstallReason kind)
     {
-        if (_hookId != IntPtr.Zero)
-        {
-            NativeMethods.UnhookWindowsHookEx(_hookId);
-            _hookId = IntPtr.Zero;
-        }
+        int installError = _hook.Install(HookCallback);
 
         _swallowedDown.Clear();
 
-        _hookId = NativeMethods.SetWindowsHookExW(
-            NativeMethods.WhKeyboardLl,
-            _hookProc!,
-            NativeMethods.GetModuleHandleW(null),
-            0);
-
-        long now = MonotonicClock.NowMs;
+        long now = _clock.NowMs;
         _hookInstalledAtMs = now;
 
-        if (_hookId == IntPtr.Zero)
+        if (installError != 0)
         {
-            _lastError = "安装键盘钩子失败，Win32 错误码 " + Marshal.GetLastWin32Error();
+            _lastError = "安装键盘钩子失败，Win32 错误码 " + installError;
             _counters.OnInputThreadFault();
             _log.Error(_lastError);
             return;
@@ -442,9 +470,9 @@ public sealed class InputHost : IDisposable
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode < 0) return NativeMethods.CallNextHookEx(_hookId, nCode, wParam, lParam);
+        if (nCode < 0) return _hook.CallNext(nCode, wParam, lParam);
 
-        long startTicks = MonotonicClock.RawTicks;
+        long startTicks = _clock.RawTicks;
         bool swallow = false;
 
         try
@@ -457,7 +485,7 @@ public sealed class InputHost : IDisposable
             {
                 var data = Marshal.PtrToStructure<NativeMethods.KbdLlHookStruct>(lParam);
 
-                Interlocked.Exchange(ref _lastHookEventMs, MonotonicClock.NowMs);
+                Interlocked.Exchange(ref _lastHookEventMs, _clock.NowMs);
                 Interlocked.Exchange(ref _rawEventsSinceHook, 0);   // 钩子刚证明自己是活的
                 Interlocked.Exchange(ref _firstRawEventSinceHookMs, -1);
                 _counters.OnKeyEvent();
@@ -511,7 +539,7 @@ public sealed class InputHost : IDisposable
         }
         finally
         {
-            double micros = MonotonicClock.TicksToMicroseconds(MonotonicClock.RawTicks - startTicks);
+            double micros = _clock.TicksToMicroseconds(_clock.RawTicks - startTicks);
             _counters.OnCallback(micros);
             if (micros > _options.SlowCallbackMicros)
             {
@@ -527,7 +555,7 @@ public sealed class InputHost : IDisposable
             }
         }
 
-        return swallow ? new IntPtr(1) : NativeMethods.CallNextHookEx(_hookId, nCode, wParam, lParam);
+        return swallow ? new IntPtr(1) : _hook.CallNext(nCode, wParam, lParam);
     }
 
     private IntPtr WindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -603,7 +631,7 @@ public sealed class InputHost : IDisposable
                 var key = Marshal.PtrToStructure<NativeMethods.RawKeyboard>(
                     buffer + Marshal.SizeOf<NativeMethods.RawInputHeader>());
 
-                long now = MonotonicClock.NowMs;
+                long now = _clock.NowMs;
                 RecordRawEvent(now, key, header.Device);
 
                 if (_options.LogRawEvents > 0 && Interlocked.Increment(ref _loggedRawEvents) <= _options.LogRawEvents)
@@ -742,7 +770,7 @@ public sealed class InputHost : IDisposable
 
         // 注意：这里**不能**因为 _hookId == 0 就提前返回 —— 钩子句柄为 0 恰恰是"需要重装"的情形
         // （初始安装失败、或测试模式主动摘除）。从未成功安装过的情况由下面基准为 -1 的判断兜住。
-        long now = MonotonicClock.NowMs;
+        long now = _clock.NowMs;
 
         // 输入桌面：锁屏 / UAC 安全桌面 / 会话切换期间 Windows 不会把输入送给普通桌面的钩子，
         // 那段时间的"钩子静默"不是证据（2026-09-19 真机那次判定前 2 秒前台正是 LockApp）。
@@ -873,7 +901,7 @@ public sealed class InputHost : IDisposable
         $"钩子静默={decision.HookAgeMs} ms；Raw 领先={decision.RawLeadMs} ms；" +
         $"窗口内 Raw 事件={decision.RawEventsSinceHook} 个；分歧持续={decision.DivergenceSpanMs} ms" +
         (_inputDesktopAwaySinceMs >= 0
-            ? $"；当前正处于离开状态（已 {MonotonicClock.NowMs - _inputDesktopAwaySinceMs} ms）"
+            ? $"；当前正处于离开状态（已 {_clock.NowMs - _inputDesktopAwaySinceMs} ms）"
             : "");
 
     public void Stop()
@@ -891,10 +919,9 @@ public sealed class InputHost : IDisposable
     {
         try
         {
-            if (_hookId != IntPtr.Zero)
+            if (_hook.IsInstalled)
             {
-                NativeMethods.UnhookWindowsHookEx(_hookId);
-                _hookId = IntPtr.Zero;
+                _hook.Uninstall();
                 _log.Event("HOOK_REMOVED", "输入线程退出，钩子已卸载");
             }
 
