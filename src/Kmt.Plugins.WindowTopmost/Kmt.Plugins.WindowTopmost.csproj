@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    窗口置顶动作插件（M3b 切片②）：动作 id 是 toggle_topmost。
+    **它就是一个普通插件程序集** —— 宿主（引擎/界面）不引用它、也不认识这个动作；
+    发布时被放进程序目录下的 plugins\，与第三方插件走完全相同的加载路径。
+
+    与其他插件不同的两点，都是这个动作本身要求的：
+      · 契约（Kmt.Contracts）里没有窗口 API，所以置顶这件事得插件自己 P/Invoke user32；
+      · 置顶期间要在窗口四周画一圈彩边，所以要 WinForms（net8.0-windows），
+        并且**用插件自己的 UI 线程**画 —— 引擎可以用「no-tray」模式启动，那种进程里没有 UI 线程。
+
+    自测缝隙（internal 的"前台窗口"钩子、边框计数器）对 Kmt.Stability.Harness 可见：
+    与 Kmt.App 用的是同一套做法（InternalsVisibleTo），不额外造一个 public 测试入口。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.Plugins.WindowTopmost</RootNamespace>
+    <AssemblyName>Kmt.Plugins.WindowTopmost</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Kmt.Stability.Harness" />
+  </ItemGroup>
+
+</Project>

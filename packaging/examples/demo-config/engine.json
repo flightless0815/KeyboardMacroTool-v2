@@ -1,0 +1,22 @@
+{
+  "version": 4,
+  "generator": "kmt-engine/0.1.0.0",
+  "presets": [
+    {
+      "id": "preset-default",
+      "name": "默认配置",
+      "file": "presets/preset-default.json"
+    }
+  ],
+  "settings": {
+    "activePresetId": "preset-default",
+    "foregroundPollMs": 300,
+    "logVerbose": false,
+    "logRetainDays": 14,
+    "logTriggers": true,
+    "traceKeyCount": 0,
+    "traceRawCount": 0,
+    "actionTimeoutMs": 2000,
+    "pluginFailureThreshold": 5
+  }
+}

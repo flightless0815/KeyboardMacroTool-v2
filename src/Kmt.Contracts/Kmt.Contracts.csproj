@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    IPC 契约层：消息类型、协议版本、编解码与分帧规则。
+    硬约束：只依赖 BCL（System.Text.Json），不得引用 Win32 / WinForms / 管道实现 ——
+    引擎与客户端共用同一份定义，且编解码必须能在"没有管道"的环境里被零依赖单测覆盖。
+    详细约定见 docs/M2-IPC.md（先冻结文档、后写实现）。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Kmt.Contracts</RootNamespace>
+    <AssemblyName>Kmt.Contracts</AssemblyName>
+  </PropertyGroup>
+
+</Project>

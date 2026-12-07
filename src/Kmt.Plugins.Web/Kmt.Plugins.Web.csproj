@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    网址插件（正常发货的功能插件：动作 open_url）。
+
+    它刻意只有一件事：**只引用 Kmt.Contracts**、不碰宿主的任何内部类型、不写界面、不读配置文件 ——
+    所以它也是仓库里"最小的完整插件"，写自己的插件时拿它当模板最省事；
+    它能做的事，任何第三方插件都能做。完整指引见 docs/PLUGIN-AUTHORING.md。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.Plugins.Web</RootNamespace>
+    <AssemblyName>Kmt.Plugins.Web</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

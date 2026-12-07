@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    按键映射插件（正常发货的功能插件：动作 key_map）。
+
+    它刻意只有一件事：**只引用 Kmt.Contracts**、不碰宿主的任何内部类型、不写界面、不读配置文件。
+
+    这个插件也是"跨时刻语义靠契约扩展"的例子：「按住穿透」横跨按下与抬起两个时刻，
+    插件用可选接口 ITriggerReleaseAction 声明"要收尾"，宿主在触发键松开时回调它 ——
+    宿主不认识 key_map，也不需要为它加任何分支。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.Plugins.KeyMap</RootNamespace>
+    <AssemblyName>Kmt.Plugins.KeyMap</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    M2b 界面片：WinForms 三栏界面（纯代码构建，无 designer 文件）。
+    分层边界（docs/M2B-ACCEPTANCE.md 第二节）：界面**只**引用 Kmt.Core 与 Kmt.Contracts ——
+    它通过 IPC 提交配置、通过 Core 的纯逻辑做编辑与差异计算，不直接读写 engine.json、不碰钩子。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Kmt.App</RootNamespace>
+    <AssemblyName>Kmt.App</AssemblyName>
+    <ApplicationDefaultFont>Microsoft YaHei UI, 9pt</ApplicationDefaultFont>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      验收工具要在进程内把真正的 MainForm 建起来做布局检查（重叠/零尺寸/越界），
+      否则"布局有没有坏"就只能靠人打开看一眼 —— 而那正是漏掉过一次的方式。
+    -->
+    <InternalsVisibleTo Include="Kmt.Stability.Harness" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Core\Kmt.Core.csproj" />
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

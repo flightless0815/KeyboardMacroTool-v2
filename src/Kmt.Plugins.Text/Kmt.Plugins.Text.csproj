@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    文本插件（正常发货的功能插件：动作 text）。
+
+    它刻意只有一件事：**只引用 Kmt.Contracts**、不碰宿主的任何内部类型、不写界面、不读配置文件。
+
+    为什么一个功能一个 DLL：插件是扩展点，粒度就该是"一个功能"——
+    谁想改文本输入，只动这一个工程；谁不想要它，删掉这一个 DLL 就行，其余功能不受影响。
+    text / open_app / key_map 三个旧版内置功能现在都是这样的独立插件。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.Plugins.Text</RootNamespace>
+    <AssemblyName>Kmt.Plugins.Text</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

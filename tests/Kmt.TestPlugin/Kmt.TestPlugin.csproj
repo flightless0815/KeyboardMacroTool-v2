@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    验收用的动作插件程序集。**只引用 Kmt.Contracts**（与第三方插件完全同一条路）：
+    它不引用 Core / Infrastructure / Engine，因此它能加载成功就说明"契约解析到宿主副本"这条真的成立。
+
+    一个 DLL 里故意放四种形态，覆盖插件体系的四条失败路径：
+      · GoodModule        —— 正常插件（含 正常动作 / 必填校验 / 卡住超时 / 连续失败）
+      · WrongVersionModule —— 契约版本不匹配（必须被跳过，不崩）
+      · ThrowingModule     —— 构造就抛异常（必须被记为加载失败，不影响其它插件）
+
+    这不是"产品的一部分"，所以放在 tests/ 下；发布产物里不会带上它。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.TestPlugin</RootNamespace>
+    <AssemblyName>Kmt.TestPlugin</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    常驻引擎：装配 Core + Infrastructure，管钩子线程、配置、日志与计数、托盘、运行摘要。
+    M1 不含动作执行与插件宿主（M3 起），也不含配置编辑界面（M2 起）。
+    WinExe：常驻进程不应带控制台窗口；report 模式通过 AttachConsole 或报告文件输出。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Kmt.Engine</RootNamespace>
+    <AssemblyName>Kmt.Engine</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Core\Kmt.Core.csproj" />
+    <ProjectReference Include="..\Kmt.Infrastructure\Kmt.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <!-- 自测（harness）要看引擎内部的两样东西：编译后的宏表（豁免标记）与原生动作实例。
+       与 Kmt.App 同样的做法：只给测试程序集开内网，不对外暴露。 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Kmt.Stability.Harness" />
+  </ItemGroup>
+
+</Project>

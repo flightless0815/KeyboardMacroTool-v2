@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    M1 验收工具：注入组合键做压测，断言"触发次数 = 注入次数"、统计延迟，
+    并制造回调超时来验证看门狗自愈。需要 Win32 SendInput，故依赖 Infrastructure。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>Kmt.Stability.Harness</RootNamespace>
+    <AssemblyName>Kmt.Stability.Harness</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Kmt.Core\Kmt.Core.csproj" />
+    <ProjectReference Include="..\..\src\Kmt.Infrastructure\Kmt.Infrastructure.csproj" />
+    <!--
+      进程内自测（命令 selftest）直接托管 EngineHost：写路径最怕"拒绝的时候其实动了磁盘"，
+      而真命名管道的端到端验收在受限环境里跑不起来。
+    -->
+    <ProjectReference Include="..\..\src\Kmt.Engine\Kmt.Engine.csproj" />
+    <!-- 布局检查（命令 layout）要构造真正的 MainForm，见 LayoutCheck.cs。 -->
+    <ProjectReference Include="..\..\src\Kmt.App\Kmt.App.csproj" />
+    <!--
+      窗口置顶插件（M3b 切片②）：自测要**直接驱动插件对象**，而不是只从 plugins\ 里加载它 ——
+      "注入前台窗口"的缝隙是插件内部 internal 的静态钩子（ForegroundWindowProbe），
+      从 plugins\ 加载出来的那一份是另一个程序集实例，够不着它。
+      所以这里用 ProjectReference + 插件侧的 InternalsVisibleTo（与 Kmt.App 同一套做法）。
+    -->
+    <ProjectReference Include="..\..\src\Kmt.Plugins.WindowTopmost\Kmt.Plugins.WindowTopmost.csproj" />
+  </ItemGroup>
+
+</Project>

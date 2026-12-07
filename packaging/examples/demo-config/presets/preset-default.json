@@ -1,0 +1,113 @@
+{
+    "version":  4,
+    "id":  "preset-default",
+    "name":  "默认配置",
+    "apps":  [
+                 {
+                     "id":  "appset-default",
+                     "name":  "default",
+                     "match":  [
+
+                               ],
+                     "isDefault":  true,
+                     "macros":  [
+                                    {
+                                        "id":  "demo-text",
+                                        "name":  "输入一段文本",
+                                        "enabled":  true,
+                                        "group":  "",
+                                        "trigger":  {
+                                                        "mode":  "all",
+                                                        "hotkey":  "ctrl+alt+1",
+                                                        "partialMatch":  false,
+                                                        "blockOriginal":  true,
+                                                        "sequenceTimeoutMs":  3000
+                                                    },
+                                        "action":  {
+                                                       "id":  "text",
+                                                       "parameters":  {
+                                                                          "text":  "KMT 演示：这段文字是宏打出来的。"
+                                                                      }
+                                                   }
+                                    },
+                                    {
+                                        "id":  "demo-open",
+                                        "name":  "打开记事本",
+                                        "enabled":  true,
+                                        "group":  "",
+                                        "trigger":  {
+                                                        "mode":  "all",
+                                                        "hotkey":  "ctrl+alt+2",
+                                                        "partialMatch":  false,
+                                                        "blockOriginal":  true,
+                                                        "sequenceTimeoutMs":  3000
+                                                    },
+                                        "action":  {
+                                                       "id":  "open_app",
+                                                       "parameters":  {
+                                                                          "launches":  "notepad.exe"
+                                                                      }
+                                                   }
+                                    },
+                                    {
+                                        "id":  "demo-click-map",
+                                        "name":  "单击映射：Ctrl+Alt+4 等于全选",
+                                        "enabled":  true,
+                                        "group":  "",
+                                        "trigger":  {
+                                                        "mode":  "all",
+                                                        "hotkey":  "ctrl+alt+4",
+                                                        "partialMatch":  false,
+                                                        "blockOriginal":  true,
+                                                        "sequenceTimeoutMs":  3000
+                                                    },
+                                        "action":  {
+                                                       "id":  "key_map",
+                                                       "parameters":  {
+                                                                          "target":  "ctrl+a"
+                                                                      }
+                                                   }
+                                    },
+                                    {
+                                        "id":  "demo-hold-map",
+                                        "name":  "改键演示：按住右 Alt 等于右 Ctrl",
+                                        "enabled":  true,
+                                        "group":  "",
+                                        "trigger":  {
+                                                        "mode":  "all",
+                                                        "hotkey":  "Ralt",
+                                                        "partialMatch":  false,
+                                                        "blockOriginal":  true,
+                                                        "sequenceTimeoutMs":  3000
+                                                    },
+                                        "action":  {
+                                                       "id":  "key_map",
+                                                       "parameters":  {
+                                                                          "target":  "Rctrl",
+                                                                          "hold":  true
+                                                                      }
+                                                   }
+                                    },
+                                    {
+                                        "id":  "demo-sequence",
+                                        "name":  "顺序触发：按住 Ctrl+Alt 依次按 D、E",
+                                        "enabled":  true,
+                                        "group":  "",
+                                        "trigger":  {
+                                                        "mode":  "sequence",
+                                                        "hotkey":  "ctrl+alt+d+e",
+                                                        "partialMatch":  true,
+                                                        "blockOriginal":  true,
+                                                        "sequenceTimeoutMs":  3000
+                                                    },
+                                        "action":  {
+                                                       "id":  "text",
+                                                       "parameters":  {
+                                                                          "text":  "顺序触发生效（按住 Ctrl+Alt，依次按 D、E）"
+                                                                      }
+                                                   }
+                                    }
+                                ]
+                 }
+             ]
+}

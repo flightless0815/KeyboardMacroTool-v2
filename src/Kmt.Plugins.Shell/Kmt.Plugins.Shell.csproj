@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    外壳动作插件：powershell。与其它插件一样是**普通插件程序集** —— 宿主不引用它、
+    也不认识这个动作（M3a 边界：宿主零内置动作知识）；发布时放进程序目录下的 plugins\。
+
+    只引用 Kmt.Contracts：脚本交给系统的 powershell.exe 执行，日志写进
+    IActionContext.DataDirectory（引擎实际在用的配置目录），没有 P/Invoke、没有 UI 依赖。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.Plugins.Shell</RootNamespace>
+    <AssemblyName>Kmt.Plugins.Shell</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

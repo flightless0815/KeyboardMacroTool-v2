@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    纯领域层：宏模型、热键解析、触发匹配、序列状态机、配置模型与迁移。
+    硬约束：不得引用 Win32 / WinForms / 文件系统 / 计时器 —— 全部逻辑必须可单测。
+    允许引用 Kmt.Contracts（依赖方向见 docs/ARCHITECTURE.md 第三节：Contracts ← Core ← Infrastructure ← Engine/App）：
+    动作参数类型 ActionParameters 由契约定义，配置文档模型直接使用它，避免"文档一份参数类型、插件另一份"。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Kmt.Core</RootNamespace>
+    <AssemblyName>Kmt.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,35 @@
+<Project>
+
+  <!--
+    版本号唯一来源。发布时只改这一处，并在 git 打同名 tag。
+    本仓库使用自己的版本线，从 0.1.0 起（与旧仓库的 0.x / 1.x 无关）。
+    注意：不要在这里设置 UseWindowsForms / TargetFramework 之类的项目级开关，
+    各 csproj 自行声明；Kmt.Core 与 Kmt.Contracts 必须保持零 UI、零 Win32 依赖。
+  -->
+  <PropertyGroup>
+    <Version>0.1.5</Version>
+    <Product>KeyboardMacroTool</Product>
+    <Company>Local Tool</Company>
+    <Authors>KeyboardMacroTool Dev</Authors>
+
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <!-- 源码一律按 UTF-8 解释：本仓库的 .cs 是无 BOM 的 UTF-8，若不指定，csc 可能按系统 ANSI 代码页读取，
+         导致中文注释与中文字符串字面量损坏。 -->
+    <CodePage>65001</CodePage>
+
+    <!--
+      关闭 workload 解析器：本机 SDK (8.0.425) 的 workload 清单不完整，
+      解析 WindowsDesktop 项目时会报 MSB4276（找不到 Microsoft.NET.SDK.WorkloadAutoImportPropsLocator /
+      WorkloadManifestTargetsLocator），导致 restore 静默失败。
+      本项目不使用任何 workload（无 MAUI / Android / iOS），关闭它是安全的。
+    -->
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+  </PropertyGroup>
+
+</Project>

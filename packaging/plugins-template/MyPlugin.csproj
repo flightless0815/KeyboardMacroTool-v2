@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ============================ 插件模板（未编译） ============================
+
+    这是一个可以直接编译的插件工程模板：就地改（或复制出去改）就是你的插件。
+
+    默认引用的是**本包根目录**的 Kmt.Contracts.dll（相对路径 ..\..\Kmt.Contracts.dll），
+    所以放在这里可以直接编译：
+
+        dotnet build MyPlugin.csproj -c Release
+
+    把工程复制到别处、或放进仓库 src\ 下时，必改这几处：
+      1. 下面的 Kmt.Contracts 引用 → 你的实际路径（文件末尾的「方式 A」是放进仓库 src\ 的写法）
+      2. RootNamespace / AssemblyName → 你的工程名（例如 Kmt.Plugins.MyThing）
+      3. MyModule.cs：命名空间、插件 id、动作 id / 显示名 / 字段
+
+    只引用 Kmt.Contracts 是硬规矩：宿主不认识你的动作，你的插件也不许引用宿主内部类型
+    （Kmt.Engine / Kmt.Infrastructure / Kmt.Core）—— 引用了会在加载时被拒。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <!-- 需要自己的窗口 / WinForms（例如画一圈边框）就改成 net8.0-windows -->
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>MyPlugin</RootNamespace>
+    <AssemblyName>MyPlugin</AssemblyName>
+    <!-- 让依赖随输出一起复制，插件才能在引擎进程里独立加载 -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 包内就地编译：..\..\ = 安装目录（Kmt.Contracts.dll 就在那里）。
+         Private=false：不要把你自己的输出目录里再放一份契约 —— 引擎已经加载了它。 -->
+    <Reference Include="Kmt.Contracts">
+      <HintPath>..\..\Kmt.Contracts.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!--
+    方式 A：工程放进本仓库的 src\ 下（跟随包插件一起从源码构建）时，改用工程引用：
+
+    <ItemGroup>
+      <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+    </ItemGroup>
+  -->
+
+</Project>

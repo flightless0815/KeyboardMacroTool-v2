@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    打开程序插件（正常发货的功能插件：动作 open_app）。
+
+    它刻意只有一件事：**只引用 Kmt.Contracts**、不碰宿主的任何内部类型、不写界面、不读配置文件。
+
+    这个插件也是"旧字段归并属于插件"的最好例子：v1/v2/v3 里 open_app 的参数有四种写法，
+    统一规则全在本插件内部（Normalize），宿主一点都不需要知道。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kmt.Plugins.OpenApp</RootNamespace>
+    <AssemblyName>Kmt.Plugins.OpenApp</AssemblyName>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

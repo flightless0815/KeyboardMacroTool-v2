@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    零依赖测试 runner：本机 NuGet 不可达且无包缓存，因此不使用 xunit / MSTest。
+    这是一个普通控制台程序，直接用断言驱动 Kmt.Core；退出码非 0 表示有用例失败。
+    运行方式见 tools/run-tests.ps1（对应 dotnet run）。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Kmt.Core.Tests</RootNamespace>
+    <AssemblyName>Kmt.Core.Tests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Kmt.Core\Kmt.Core.csproj" />
+    <!-- 契约层也要在这里测：它必须能在没有管道、没有 Windows 的环境里被验证（见 IpcContractTests.cs）。 -->
+    <ProjectReference Include="..\..\src\Kmt.Contracts\Kmt.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

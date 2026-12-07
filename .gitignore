@@ -1,0 +1,28 @@
+# Build output
+bin/
+obj/
+dist/
+publish/
+*.user
+*.suo
+
+# 本机构建工具目录（DOTNET_CLI_HOME / NUGET_PACKAGES 重定向到这里，见 tools/dotnet.ps1）
+.tooling/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+
+# Local runtime artifacts (never tracked)
+logs/
+backups/
+*.log
+
+# 凭据（例如给推送用的 GitHub token）：只放本机，绝不入库
+.secrets/
+*.token
+
+# OS
+Thumbs.db
+Desktop.ini
