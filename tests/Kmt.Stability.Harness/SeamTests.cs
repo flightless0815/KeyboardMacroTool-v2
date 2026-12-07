@@ -133,6 +133,51 @@ internal static class SeamTests
                 $"失败原因应当落在 LastError 里（实测：{denied.LastError}）");
         }
 
+        // ---- S7：注入失败不能把键永久留在按下状态 ----
+        var throwingSink = new ThrowingSink { ThrowOnUpKey = 0x42 };
+        using (var fragile = new InputHost(log, new RuntimeCounters(), new InputHostOptions { WatchdogIntervalMs = 600_000 },
+                   new FakeClock(), throwingSink, new FakeHotkeyHook()))
+        {
+            bool threw = false;
+            try
+            {
+                fragile.ReplayKeys(new[] { 0x41 }, new[] { 0x42, 0x43 });
+            }
+            catch
+            {
+                threw = true;
+            }
+
+            Check(ref failures, !threw, "注入失败不得向外抛（0.1.5 会抛，被扣住的键就卡住了）");
+            Check(ref failures, throwingSink.Events.Contains("up:66"),
+                "一个键注入失败不能让后面的键也漏掉（实测 " + string.Join(", ", throwingSink.Events) + "）");
+            Check(ref failures, fragile.LastError?.Contains("回放注入失败") == true,
+                "失败原因应当落在 LastError（实测：" + fragile.LastError + "）");
+        }
+
+        // ---- S3：输入线程异常后必须自愈（重建），而不是整场没有热键 ----
+        int installsBefore = hook.InstallCount;
+        Check(ref failures, host.SimulateThreadFault(), "应当能把「模拟线程异常」投递到输入线程");
+
+        var rebuildDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < rebuildDeadline && counters.InputThreadRebuilds == 0)
+        {
+            Thread.Sleep(100);
+        }
+
+        Check(ref failures, counters.InputThreadRebuilds >= 1,
+            $"输入线程应当被重建一次（实测 {counters.InputThreadRebuilds}）；0.1.5 这里是永久失守");
+        Check(ref failures, counters.InputThreadFaults >= 1, "异常必须计入 inputThreadFaults");
+
+        var hookDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < hookDeadline && (!host.IsHookInstalled || hook.InstallCount == installsBefore))
+        {
+            Thread.Sleep(100);
+        }
+
+        Check(ref failures, hook.InstallCount > installsBefore, "重建后应当重新安装钩子");
+        Check(ref failures, host.IsHookInstalled, "重建完成后 IsHookInstalled 应当为 true");
+
         Console.WriteLine(failures == 0 ? "SEAMS: PASS" : $"SEAMS: FAIL（{failures} 项）");
         return failures == 0 ? 0 : 1;
     }
@@ -165,6 +210,36 @@ internal static class SeamTests
         public void KeyDown(int virtualKey) => Events.Add("down:" + virtualKey);
 
         public void KeyUp(int virtualKey) => Events.Add("up:" + virtualKey);
+
+        public void Tap(int virtualKey, int holdMs = 20) => Events.Add("tap:" + virtualKey);
+
+        public void Chord(IReadOnlyList<int> virtualKeys, int holdMs = 20) => Events.Add("chord:" + virtualKeys.Count);
+
+        public void Sequence(IReadOnlyList<int> virtualKeys, int gapMs = 30) => Events.Add("sequence:" + virtualKeys.Count);
+
+        public void HoldAndType(IReadOnlyList<int> heldKeys, IReadOnlyList<int> stepKeys, int holdMs = 15, int gapMs = 30)
+            => Events.Add("holdandtype:" + stepKeys.Count);
+
+        public void TypeText(string text) => Events.Add("text:" + text.Length);
+    }
+
+    /// <summary>假注入器：在指定键的"松开"上抛异常，用来验证 S7 的 best-effort 语义。</summary>
+    private sealed class ThrowingSink : IInputSink
+    {
+        public int ThrowOnUpKey { get; set; } = -1;
+
+        public List<string> Events { get; } = new();
+
+        public void KeyDown(int virtualKey) => Events.Add("down:" + virtualKey);
+
+        public void KeyUp(int virtualKey)
+        {
+            Events.Add("up:" + virtualKey);
+            if (virtualKey == ThrowOnUpKey)
+            {
+                throw new InvalidOperationException("模拟 SendInput 只发出部分事件（UIPI / 受保护前台）");
+            }
+        }
 
         public void Tap(int virtualKey, int holdMs = 20) => Events.Add("tap:" + virtualKey);
 

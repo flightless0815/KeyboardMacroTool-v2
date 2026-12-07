@@ -3,6 +3,25 @@ using Kmt.Infrastructure.Interop;
 namespace Kmt.Infrastructure.Input;
 
 /// <summary>
+/// "当前输入落在哪个桌面"的三态结论（0.2.0 S4）。
+///
+/// 为什么必须三态：0.1.5 把"打不开输入桌面"直接当成"不是我们的桌面"（<c>false</c>），
+/// 于是"锁屏/UAC（本来就是 NotOurs，应当抑制判定)"与"权限不足打不开（根本不知道，不应当抑制也不应当判定）"
+/// 被混成同一个值 —— 后一种情况下看门狗会一直**抑制**判定，钩子真被摘掉也发现不了。
+/// </summary>
+internal enum InputDesktopState
+{
+    /// <summary>输入走在我们的桌面上：存活判定有效。</summary>
+    Ours,
+
+    /// <summary>输入走在别的桌面上（锁屏 / UAC 安全桌面 / 会话切换）：不判定。</summary>
+    NotOurs,
+
+    /// <summary>探测本身不可用（打不开、名字取不到）：既不判定也不抑制，只计数。</summary>
+    Unknown,
+}
+
+/// <summary>
 /// "当前输入落在哪个桌面"的探测 —— 锁屏 / UAC 安全桌面 / 会话切换的识别依据。
 ///
 /// **为什么必须有它**（2026-09-23 真机复盘，6 天 5 次看门狗触发）：Windows 在锁屏、UAC 安全桌面、
@@ -31,26 +50,37 @@ internal static class InputDesktopProbe
     public static bool IsRemoteSession() => NativeMethods.GetSystemMetrics(SmRemoteSession) != 0;
 
     /// <summary>
-    /// 当前输入是否落在本进程所在的桌面上。
+    /// 探测当前输入落在哪个桌面（S4：三态）。
     /// </summary>
     /// <param name="description">人类可读的说明（写日志用），例如 <c>Default（我们的：Default）</c>。</param>
-    public static bool IsOurDesktopCurrentInput(out string description)
+    public static InputDesktopState ProbeCurrentInput(out string description)
     {
+        IntPtr ourDesktop = NativeMethods.GetThreadDesktop(NativeMethods.GetCurrentThreadId());
+        string ourName = NameOf(ourDesktop);
+        if (ourName.Length == 0)
+        {
+            description = "取不到本线程的桌面名";
+            return InputDesktopState.Unknown;
+        }
+
         IntPtr inputDesktop = NativeMethods.OpenInputDesktop(0, false, DesiredAccess);
         if (inputDesktop == IntPtr.Zero)
         {
-            // 安全桌面期间通常就是这里：打不开。也可能是权限不足 —— 两种都按"不是我们的桌面"处理，
-            // 因为这两情况下把"钩子没收到事件"当证据都是错的。
+            // 安全桌面期间通常就是这里：打不开。也可能是权限不足 —— 分不清就不猜。
             description = "打不开（锁屏/UAC 安全桌面，或权限不足）";
-            return false;
+            return InputDesktopState.Unknown;
         }
 
         try
         {
             string inputName = NameOf(inputDesktop);
-            string ourName = NameOf(NativeMethods.GetThreadDesktop(NativeMethods.GetCurrentThreadId()));
             description = $"{inputName}（我们的：{ourName}）";
-            return inputName.Length > 0 && string.Equals(inputName, ourName, StringComparison.OrdinalIgnoreCase);
+
+            if (inputName.Length == 0) return InputDesktopState.Unknown;
+
+            return string.Equals(inputName, ourName, StringComparison.OrdinalIgnoreCase)
+                ? InputDesktopState.Ours
+                : InputDesktopState.NotOurs;
         }
         finally
         {

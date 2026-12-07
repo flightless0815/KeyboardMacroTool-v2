@@ -65,21 +65,32 @@ public static class SessionHistoryStore
         [property: JsonPropertyName("stateResets")] long StateResets = 0,
         [property: JsonPropertyName("keyUpsWithoutDown")] long KeyUpsWithoutDown = 0,
         [property: JsonPropertyName("matchRejections")] long MatchRejections = 0,
-        [property: JsonPropertyName("configSource")] string? ConfigSource = null);
+        [property: JsonPropertyName("configSource")] string? ConfigSource = null,
+        // 0.2.0（S9）：进程启动时间。只靠 pid 判断"上一场还活着"会被 PID 复用骗到，
+        // 于是明明已经死掉的会话被当成活的、一整段时长既不进历史也不算未正常结束。
+        // 旧标记没有这个字段（= 0）→ 跳过校验，行为与 0.1.5 一致。
+        [property: JsonPropertyName("processStartTicks")] long ProcessStartTicks = 0);
 
     private static string RunningPathFor(string directory, string profile) =>
         Path.Combine(directory, $"session-current.{profile}.json");
 
     /// <summary>会话开始时写入标记（同时把上一次未正常结束的会话按快照补记）。</summary>
-    public static void MarkRunning(string directory, string profile, int processId, DateTimeOffset startedAt)
+    /// <param name="processStartTicks">
+    /// 进程启动时间（UTC ticks）。传 0 表示不做 PID 复用校验（旧调用方与用例的行为）。
+    /// </param>
+    public static void MarkRunning(
+        string directory, string profile, int processId, DateTimeOffset startedAt, long processStartTicks = 0)
     {
         try
         {
             Directory.CreateDirectory(directory);
             RecoverAbandoned(directory, profile);
 
-            var marker = new RunningSession(profile, processId, startedAt);
-            File.WriteAllText(RunningPathFor(directory, profile), JsonSerializer.Serialize(marker, WriteOptions));
+            var marker = new RunningSession(profile, processId, startedAt)
+            {
+                ProcessStartTicks = processStartTicks,
+            };
+            WriteRunningMarker(directory, profile, marker);
         }
         catch
         {
@@ -87,9 +98,24 @@ public static class SessionHistoryStore
         }
     }
 
-    /// <summary>随状态写入刷新标记里的进度（默认每 30–60 秒一次，代价是一次小文件写）。</summary>
+    /// <summary>
+    /// 写会话标记（S9：temp + 原子改名，写到一半被杀不会留下半截 JSON）。
+    /// 0.1.5 用 <c>File.WriteAllText</c> 直接覆盖：崩溃后留半截 JSON，读回来整体 catch 成 null，
+    /// 那段时长既不进历史也不会被标"未正常结束"。
+    /// </summary>
+    private static void WriteRunningMarker(string directory, string profile, RunningSession marker)
+    {
+        string path = RunningPathFor(directory, profile);
+        string temp = path + ".tmp";
+
+        File.WriteAllText(temp, JsonSerializer.Serialize(marker, WriteOptions));
+        File.Move(temp, path, overwrite: true);
+    }
+
+    /// <summary>随状态写入刷新标记里的进度（0.2.0 起由 R1 节流到每 30 秒一次）。</summary>
     public static void UpdateRunning(
-        string directory, string profile, int processId, DateTimeOffset startedAt, StatusSnapshot snapshot)
+        string directory, string profile, int processId, DateTimeOffset startedAt, StatusSnapshot snapshot,
+        long processStartTicks = 0)
     {
         try
         {
@@ -106,9 +132,12 @@ public static class SessionHistoryStore
                 snapshot.StateResets,
                 snapshot.KeyUpsWithoutDown,
                 snapshot.MatchRejections,
-                snapshot.ConfigSource);
+                snapshot.ConfigSource)
+            {
+                ProcessStartTicks = processStartTicks,
+            };
 
-            File.WriteAllText(RunningPathFor(directory, profile), JsonSerializer.Serialize(marker, WriteOptions));
+            WriteRunningMarker(directory, profile, marker);
         }
         catch
         {
@@ -124,7 +153,7 @@ public static class SessionHistoryStore
     {
         var previous = TryReadRunning(directory, profile);
         if (previous is null || previous.UptimeSeconds <= 0) return;
-        if (IsProcessAlive(previous.ProcessId)) return;
+        if (IsProcessAlive(previous.ProcessId, previous.ProcessStartTicks)) return;
 
         // 0.2.0（A1）：按 startedAt 去重。0.1.5 里 Stop() 的记账排在所有技术清理之后，而且
         // 状态定时器会在 ClearRunning 之后把标记写回来 —— 于是同一场会被记两遍（实测 6 场、
@@ -194,12 +223,22 @@ public static class SessionHistoryStore
         }
     }
 
-    private static bool IsProcessAlive(int processId)
+    private static bool IsProcessAlive(int processId, long expectedStartTicks = 0)
     {
         try
         {
             using var process = System.Diagnostics.Process.GetProcessById(processId);
-            return !process.HasExited;
+            if (process.HasExited) return false;
+
+            // S9：PID 复用校验。同一个 pid 换了个进程（启动时间对不上）就等于"上一场已经不在"，
+            // 否则那段时长会永远卡在"看起来还在跑"的状态里。
+            if (expectedStartTicks > 0)
+            {
+                long actual = process.StartTime.ToUniversalTime().Ticks;
+                if (Math.Abs(actual - expectedStartTicks) > TimeSpan.TicksPerSecond) return false;
+            }
+
+            return true;
         }
         catch
         {

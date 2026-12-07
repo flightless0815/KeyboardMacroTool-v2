@@ -21,7 +21,17 @@ public sealed class EngineLog : IDisposable
     private readonly ConcurrentQueue<string> _queue = new();
     private readonly string _directory;
     private readonly string _prefix;
-    private readonly int _retainDays;
+    private int _retainDays;
+
+    /// <summary>
+    /// 日志保留天数（0.2.0 S8）。0.1.5 把它在构造时硬编码成 14，UI 里改 <c>settings.logRetainDays</c>
+    /// 提示"需重启生效"、却永远不生效。现在配置加载完成后会把它写回来，下次清理即按新值执行。
+    /// </summary>
+    public int RetainDays
+    {
+        get => Volatile.Read(ref _retainDays);
+        set => Volatile.Write(ref _retainDays, Math.Clamp(value, 1, 3650));
+    }
     private readonly Thread _worker;
     private readonly ManualResetEventSlim _signal = new(false);
     private readonly CancellationTokenSource _stop = new();
@@ -135,6 +145,7 @@ public sealed class EngineLog : IDisposable
     {
         if (_queue.IsEmpty) return;
 
+        int lostLines = 0;
         try
         {
             EnsureWriter();
@@ -143,15 +154,19 @@ public sealed class EngineLog : IDisposable
             {
                 Interlocked.Add(ref _queuedBytes, -EstimateBytes(line));
                 builder.AppendLine(line);
+                lostLines++;
                 if (builder.Length > 64 * 1024) break;
             }
 
             _writer?.Write(builder.ToString());
             _writer?.Flush();
+            lostLines = 0;   // 写成功了，这批不算丢
         }
         catch (Exception ex)
         {
-            Interlocked.Increment(ref _dropped);
+            // S8：丢了几行就记几行。0.1.5 不论整批多大都只加 1 个丢弃计数，
+            // 于是"日志丢了多少"这个判据本身就是假的。
+            Interlocked.Add(ref _dropped, Math.Max(1, lostLines));
             Console.Error.WriteLine("日志写入失败: " + ex.Message);
         }
     }

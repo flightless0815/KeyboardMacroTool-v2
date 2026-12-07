@@ -140,6 +140,25 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// </summary>
     private volatile bool _stopping;
 
+    /// <summary>
+    /// 本进程的启动时间（UTC ticks，S9）。写进会话标记，用来识别"同一个 pid 换了进程"，
+    /// 否则 PID 复用会让一段已经结束的会话看起来还活着。取不到就为 0（跳过校验）。
+    /// </summary>
+    private readonly long _processStartTicks = SafeProcessStartTicks();
+
+    private static long SafeProcessStartTicks()
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            return process.StartTime.ToUniversalTime().Ticks;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
     /// <summary>诊断日志预算：这两类事件在压测下可能很多，只记录前若干条，计数仍然完整。</summary>
     private int _matchRejectLogBudget = 20;
     private int _keyUpWithoutDownLogBudget = 20;
@@ -167,6 +186,9 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     }
 
     public RuntimeCounters Counters => _counters;
+
+    /// <summary>写一行引擎日志（供托盘等外部入口记录"用户做了什么"）。</summary>
+    public void LogEvent(string category, string message) => _log?.Event(category, message);
 
     public string ConfigDirectory => _options.ConfigDirectory;
 
@@ -577,6 +599,9 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
                 if (!plugin.Loaded)
                 {
+                    // S8：这个计数器在 0.1.5 里**全仓没有调用点**，所以永远是 0 ——
+                    // 一条"插件加载失败了多少个"的判据，读出来却始终是"没有失败"。
+                    _counters.OnPluginLoadFailure();
                     _log.Warn($"插件未加载：{Path.GetFileName(plugin.AssemblyPath)} —— {plugin.Error}");
                     _ipc?.Publish(IpcEventKinds.PluginFailed,
                         $"{{\"moduleId\":{JsonSerializer.Serialize(plugin.ModuleId)}," +
@@ -931,6 +956,9 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         LoadConfig();
         StartActionExecutor();   // 执行器要读配置里的超时与熔断阈值，因此必须在配置之后
 
+        // S8：日志保留天数改成配置说了算（0.1.5 硬编码 14 天，UI 里的设置是个假开关）。
+        if (_config is not null) _log.RetainDays = _config.Document.Settings.LogRetainDays;
+
         if (_options.NoHook)
         {
             // --no-hook：只做配置与 IPC。用于在挂机实例照常运行时做 IPC 端到端验证 ——
@@ -982,8 +1010,9 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
         // 会话开始标记：引擎若被强行结束（关掉附着的窗口、断电），这个标记会留下来，
         // 报告就能指出"有一场会话没有正常结束、未计入累计"，而不是显得什么都没发生。
-        SessionHistoryStore.MarkRunning(_options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt);
-        _statusTimer = new System.Threading.Timer(_ => WriteStatusFile(), null,
+        SessionHistoryStore.MarkRunning(_options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt,
+            _processStartTicks);
+        _statusTimer = new System.Threading.Timer(_ => SafeTick("状态写入", WriteStatusFile), null,
             TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(_options.StatusIntervalSeconds));
 
         if (_options.HeartbeatSeconds > 0)
@@ -991,7 +1020,10 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             // 心跳用独立定时器：早先把它挂在状态写入的节奏上，两者错相时会跳过一拍，
             // 实际间隔最长会拖到配置值的两倍 —— 而 24 小时日志正是靠这个节奏来判读的。
             var period = TimeSpan.FromSeconds(_options.HeartbeatSeconds);
-            _heartbeatTimer = new System.Threading.Timer(_ => WriteHeartbeat(), null, period, period);
+
+            // S5：定时器回调必须自己兜住异常 —— 线程池定时器里的未捕获异常会直接终止进程
+            // （表现为"引擎偶发消失"，日志里什么都没有）。
+            _heartbeatTimer = new System.Threading.Timer(_ => SafeTick("心跳", WriteHeartbeat), null, period, period);
         }
 
         // 前台进程轮询：应用套"按当前软件自动切换"的输入。按键路径上也会用缓存再核对一次，
@@ -1004,26 +1036,26 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         }
         int pollMs = Math.Clamp(_config?.Document.Settings.ForegroundPollMs ?? 300,
             PresetNormalizer.MinForegroundPollMs, PresetNormalizer.MaxForegroundPollMs);
-        _foregroundTimer = new System.Threading.Timer(_ => PollForeground(), null,
+        _foregroundTimer = new System.Threading.Timer(_ => SafeTick("前台轮询", PollForeground), null,
             TimeSpan.FromMilliseconds(pollMs), TimeSpan.FromMilliseconds(pollMs));
         PollForeground();
 
         if (_options.SimulateHookDropAfterSeconds > 0)
         {
-            _hookDropTimer = new System.Threading.Timer(_ =>
+            _hookDropTimer = new System.Threading.Timer(_ => SafeTick("模拟摘钩", () =>
             {
                 _log?.Warn($"验收测试：{_options.SimulateHookDropAfterSeconds} 秒已到，主动卸载钩子以验证看门狗自愈");
                 _input?.SimulateHookDrop();
-            }, null, TimeSpan.FromSeconds(_options.SimulateHookDropAfterSeconds), Timeout.InfiniteTimeSpan);
+            }), null, TimeSpan.FromSeconds(_options.SimulateHookDropAfterSeconds), Timeout.InfiniteTimeSpan);
         }
 
         if (_options.SimulateShutdownAfterSeconds > 0)
         {
-            _shutdownSimulationTimer = new System.Threading.Timer(_ =>
+            _shutdownSimulationTimer = new System.Threading.Timer(_ => SafeTick("模拟关机", () =>
             {
                 _log?.Warn($"验收测试：{_options.SimulateShutdownAfterSeconds} 秒已到，模拟一次系统关机请求");
                 OnSystemShutdownRequested("系统关机（模拟，验收测试）");
-            }, null, TimeSpan.FromSeconds(_options.SimulateShutdownAfterSeconds), Timeout.InfiniteTimeSpan);
+            }), null, TimeSpan.FromSeconds(_options.SimulateShutdownAfterSeconds), Timeout.InfiniteTimeSpan);
         }
 
         _log.Event("ENGINE_READY",
@@ -2013,13 +2045,40 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         }
     }
 
+    /// <summary>
+    /// 定时器回调的统一兜底（0.2.0 S5）。
+    /// 线程池定时器（<see cref="System.Threading.Timer"/>）回调里未捕获的异常会**直接终止进程** ——
+    /// 0.1.5 的三个周期回调都是裸调用，于是"引擎偶发消失且日志里什么都没有"成了一个无法解释的现象。
+    /// </summary>
+    private void SafeTick(string what, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            NoteError($"{what} 回调异常：{ex.Message}");
+            _log?.Error(what + " 回调异常", ex);
+        }
+    }
+
     public void WriteStatusFile()
     {
         if (string.IsNullOrEmpty(_statusPath)) return;
 
         // 状态写入是引擎里唯一的周期线程：热键录制的超时检查顺路在这里做
         // （没有它，界面崩掉后键盘会被一段永不结束的录制一直吃掉）。
-        TickHotkeyRecording();
+        // S5：它原来在下面的 lock/try **之前**裸调用，一次异常就能带走整个进程 —— 现在自己兜住。
+        try
+        {
+            TickHotkeyRecording();
+        }
+        catch (Exception ex)
+        {
+            NoteError("录制超时检查失败：" + ex.Message);
+            _log?.Error("录制超时检查失败", ex);
+        }
 
         // 加锁：状态写入有四个来源（启动、状态定时器、配置重载、停止收尾），关机落账还会从
         // 另一个线程进来；两处同时写同一个 temp 文件再改名的后果是其中一次直接抛异常。
@@ -2037,7 +2096,8 @@ public sealed class EngineHost : IDisposable, IIpcEngine
                 if (!_stopping)
                 {
                     SessionHistoryStore.UpdateRunning(
-                        _options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt, snapshot);
+                        _options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt, snapshot,
+                        _processStartTicks);
                 }
 
                 StatusWritten?.Invoke(snapshot);
@@ -2192,6 +2252,32 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         {
             _log?.Error("写入累计挂机记录抛出异常（不影响退出）", ex);
         }
+    }
+
+    /// <summary>
+    /// 只记账的快速停止（0.2.0 S8）。用于 <c>ProcessExit</c> / <c>UnhandledException</c> /
+    /// 控制台关闭事件这类**预算只有秒级**的场合：Windows 不会等我们把 IPC 停完（1 秒）、
+    /// 输入线程 join 完（3 秒）。所以这里只做"不丢账"这一件事：
+    /// 落一行会话记录、删掉标记、取消延迟窗口，然后立刻返回。
+    /// </summary>
+    public void TryEmergencyStop(string endedBy)
+    {
+        if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
+
+        _stopping = true;
+
+        try
+        {
+            bool hookWasInstalled = _input?.IsHookInstalled ?? false;
+            TryAppendSessionRecord(endedBy, hookWasInstalled);
+        }
+        catch
+        {
+            // 连记账都失败就没什么可做的了
+        }
+
+        try { _leaderHold.Cancel(); } catch { }
+        try { SessionHistoryStore.ClearRunning(_options.ConfigDirectory, _options.Profile); } catch { }
     }
 
     public void Dispose() => Stop();

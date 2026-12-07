@@ -39,6 +39,9 @@ internal static class NativeMethods
     /// <summary>自定义（仅验收测试用）：卸载钩子且不重装，模拟被系统静默摘除。</summary>
     internal const uint WmAppSimulateHookDrop = WmApp + 2;
 
+    /// <summary>自定义（仅验收测试用）：让输入线程抛一次异常，验证"异常后重建"（S3）。</summary>
+    internal const uint WmAppSimulateThreadFault = WmApp + 3;
+
     internal const uint RidInput = 0x10000003;
     internal const uint RimTypeKeyboard = 1;
     internal const uint RidevInputSink = 0x00000100;
@@ -298,4 +301,20 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
+
+    // ---- 控制台事件（0.2.0 S8）----
+    // 关掉控制台窗口既不会触发 Console.CancelKeyPress，也不会给 ProcessExit 足够预算；
+    // 只有 SetConsoleCtrlHandler 能拿到 CTRL_CLOSE_EVENT，从而来得及把这一场会话落账。
+
+    internal const uint CtrlCEvent = 0;
+    internal const uint CtrlBreakEvent = 1;
+    internal const uint CtrlCloseEvent = 2;
+    internal const uint CtrlLogoffEvent = 5;
+    internal const uint CtrlShutdownEvent = 6;
+
+    internal delegate bool ConsoleCtrlHandlerRoutine(uint ctrlType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandlerRoutine? handler, bool add);
 }

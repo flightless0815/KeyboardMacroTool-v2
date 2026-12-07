@@ -25,6 +25,8 @@ internal static class HistoryTests
         CaseNormalClose(configDir, ref failures);
         CaseDuplicateSuppressed(configDir, ref failures);
         CaseAbandonedRecovered(configDir, ref failures);
+        CaseMarkerIsAtomic(configDir, ref failures);
+        CasePidReuseRejected(configDir, ref failures);
 
         Console.WriteLine(failures == 0 ? "HISTORY: PASS" : $"HISTORY: FAIL（{failures} 项）");
         return failures == 0 ? 0 : 1;
@@ -88,8 +90,53 @@ internal static class HistoryTests
         }
     }
 
-    private static SessionRecord Record(DateTimeOffset startedAt, string endedBy) =>
-        new(Profile, startedAt, startedAt.AddMinutes(5), 300, 1234, 5, 1, 0, 0, 0, 0, 0, 0, null, endedBy);
+    /// <summary>S9：标记用 temp + 原子改名写，不留半截文件。</summary>
+    private static void CaseMarkerIsAtomic(string configDir, ref int failures)
+    {
+        string dir = FreshDir(configDir, "a1-atomic");
+
+        SessionHistoryStore.MarkRunning(dir, Profile, Environment.ProcessId, T0);
+        SessionHistoryStore.UpdateRunning(dir, Profile, Environment.ProcessId, T0, FakeSnapshot(60, 100));
+
+        Check(ref failures, File.Exists(MarkerPath(dir)), "标记应当存在");
+        Check(ref failures, !File.Exists(MarkerPath(dir) + ".tmp"),
+            "写完标记后不应残留 .tmp（原子改名的意义就在这里：要么旧文件、要么新文件）");
+    }
+
+    /// <summary>
+    /// S9：PID 复用校验。同一个 pid 换了进程（启动时间对不上）就等于"上一场已经不在"，
+    /// 否则那段时长会永远卡在"看起来还在跑"的状态里；反过来说，pid 与启动时间都对得上时
+    /// 必须**不**补记（那说明上一次会话确实还在跑）。
+    /// </summary>
+    private static void CasePidReuseRejected(string configDir, ref int failures)
+    {
+        long realStartTicks;
+        using (var self = System.Diagnostics.Process.GetCurrentProcess())
+        {
+            realStartTicks = self.StartTime.ToUniversalTime().Ticks;
+        }
+
+        // 对照：pid 与启动时间都匹配 → 不补记。
+        string aliveDir = FreshDir(configDir, "a1-alive");
+        SessionHistoryStore.MarkRunning(aliveDir, Profile, Environment.ProcessId, T0, realStartTicks);
+        SessionHistoryStore.UpdateRunning(aliveDir, Profile, Environment.ProcessId, T0, FakeSnapshot(60, 100), realStartTicks);
+        SessionHistoryStore.MarkRunning(aliveDir, Profile, Environment.ProcessId, T0.AddHours(2), realStartTicks);
+        Check(ref failures, SessionHistoryStore.Read(aliveDir, Profile).Count == 0,
+            "会话确实还在跑（pid 与启动时间都对得上）时不得补记");
+
+        // 正题：同一个 pid、但启动时间对不上 → 必须补记。
+        string reusedDir = FreshDir(configDir, "a1-reused");
+        long wrongStartTicks = realStartTicks - TimeSpan.TicksPerHour;
+        SessionHistoryStore.MarkRunning(reusedDir, Profile, Environment.ProcessId, T0, wrongStartTicks);
+        SessionHistoryStore.UpdateRunning(reusedDir, Profile, Environment.ProcessId, T0, FakeSnapshot(60, 100), wrongStartTicks);
+        SessionHistoryStore.MarkRunning(reusedDir, Profile, int.MaxValue, T0.AddHours(2));
+
+        List<SessionRecord> records = SessionHistoryStore.Read(reusedDir, Profile);
+        Check(ref failures, records.Count == 1,
+            $"PID 被复用（启动时间对不上）时应当补记上一场（实测 {records.Count} 条）");
+    }
+
+    private static SessionRecord Record(DateTimeOffset startedAt, string endedBy) =>        new(Profile, startedAt, startedAt.AddMinutes(5), 300, 1234, 5, 1, 0, 0, 0, 0, 0, 0, null, endedBy);
 
     /// <summary>构造一份只填了判读必需字段的状态快照（其余字段保持默认）。</summary>
     private static StatusSnapshot FakeSnapshot(double uptimeSeconds, long keyEvents) => new()

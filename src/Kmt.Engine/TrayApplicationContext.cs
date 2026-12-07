@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Windows.Forms;
 using Kmt.Contracts;
 using Kmt.Core.Config;
@@ -59,6 +60,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_macrosActiveItem);
         menu.Items.Add("打开日志目录", null, (_, _) => OpenLogDirectory());
         menu.Items.Add("重新加载配置", null, (_, _) => ReloadConfig());
+
+        // 0.2.0（S10）：卡住时的救援手柄。与"重新加载配置"不同，它真的换一个进程。
+        menu.Items.Add("重启引擎", null, (_, _) => RestartEngine());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出引擎", null, (_, _) => ExitEngine());
 
@@ -357,6 +361,50 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             MessageBox.Show("重新加载配置失败：" + ex.Message, "KMT 引擎", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    /// <summary>
+    /// 托盘「重启引擎」（0.2.0 S10）：**真·重启进程**，不做进程内重载（不原地重装钩子、
+    /// 不重读配置、不重建插件 —— 那正是"卡住"时最不可靠的部分）。
+    ///
+    /// 顺序：先拉起新实例（子进程继承本进程的完整性级别：管理员启动的仍是管理员），
+    /// 再让本实例走正常收尾退出。新实例在互斥体上等本进程退出（最多 5 秒，超时强杀），
+    /// 之后才装载钩子。本实例的 Stop() 会把会话正常落账（endedBy=用户重启）并删掉标记。
+    /// </summary>
+    private void RestartEngine()
+    {
+        string exePath = Environment.ProcessPath ?? Application.ExecutablePath;
+
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = false,
+                WorkingDirectory = AppContext.BaseDirectory,
+            };
+
+            // 原样带上本次的启动参数（--profile 等）：否则新实例会回到默认实例名，
+            // 结果变成"两个引擎各跑各的"，而不是重启。
+            foreach (string argument in Environment.GetCommandLineArgs().Skip(1))
+            {
+                startInfo.ArgumentList.Add(argument);
+            }
+
+            startInfo.Environment[RestartIntent.ParentPidVariable] =
+                Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+
+            Process.Start(startInfo);
+            _host.LogEvent("ENGINE_RESTART", "用户从托盘请求重启：已拉起新实例，本实例即将正常退出（会话照常落账）");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("拉起新实例失败：" + ex.Message, "KMT 引擎", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        ExitReason = "用户重启";
+        ExitEngine();
     }
 
     private void ExitEngine()

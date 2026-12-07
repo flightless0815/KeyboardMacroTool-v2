@@ -102,14 +102,24 @@ public sealed class InputHost : IDisposable
     private ushort _classAtom;
 
     /// <summary>
-    /// 本实例专用的窗口类名。0.1.5 用固定名字，于是同一进程里第二个 <see cref="InputHost"/>
+    /// 本实例当前的窗口类名。0.1.5 用固定名字，于是同一进程里第二个 <see cref="InputHost"/>
     /// 会因"类已存在"而注册失败 —— 这既是 S2 用例无法构造的原因，也是 S3（输入线程异常后重建）
-    /// 必须绕开的障碍。加上进程号与实例序号，两件事一起解决。
+    /// 必须绕开的障碍：重建时换一个新类名即可，不再需要先注销旧类。
     /// </summary>
-    private readonly string _className =
-        "KmtInputHostWindow." + Environment.ProcessId + "." + Interlocked.Increment(ref _instanceSequence);
+    private string _className = NextWindowClassName();
 
     private static int _instanceSequence;
+
+    /// <summary>重建限频窗口（S3）：30 秒内最多 3 次。</summary>
+    private const long RebuildWindowMs = 30_000;
+    private const int MaxRebuildsPerWindow = 3;
+
+    /// <summary>异常后等多久再重建（S3）：留一拍给清理与状态回写。</summary>
+    private const int RebuildDelayMs = 500;
+
+    private long _rebuildWindowStartMs;
+    private int _rebuildAttemptsInWindow;
+    private int _rebuildSuppressed;
     private volatile bool _stopping;
 
     private long _lastHookEventMs = -1;
@@ -137,6 +147,7 @@ public sealed class InputHost : IDisposable
 
     private int _livenessBriefLogs;
     private int _livenessSessionLogs;
+    private int _livenessUnknownLogs;
 
     /// <summary>
     /// 输入桌面探测的缓存时长（毫秒）：热路径上不做内核往返，最多这么久探一次。
@@ -145,7 +156,7 @@ public sealed class InputHost : IDisposable
     private const int DesktopProbeTtlMs = 500;
 
     private long _lastDesktopProbeMs = -1;
-    private bool _lastDesktopProbeIsOurs = true;
+    private InputDesktopState _lastDesktopProbeState = InputDesktopState.Ours;
     private string _desktopDescription = "(尚未探测)";
 
     /// <summary>输入桌面离开我们这边的时刻；-1 表示一直在我们这边。</summary>
@@ -251,13 +262,37 @@ public sealed class InputHost : IDisposable
         {
             _swallowedDown.Remove(virtualKey);
             NoteReplayEcho(virtualKey, isDown: true);
-            _sink.KeyDown(virtualKey);
+            TryInject(() => _sink.KeyDown(virtualKey));
         }
 
+        // S7（0.2.0）：释放这一趟**必须无条件跑完**。
+        // 0.1.5 的写法是两趟都裸调用：SendInput 只发出部分事件时会抛（UIPI / 受保护前台 /
+        // 安全桌面都会），于是"前面按下已经注入、后面的松开再也没执行" —— 那个键就永久卡在
+        // 按下状态。现在每次注入单独兜住，失败只记计数与最后错误，绝不向外抛。
         foreach (int virtualKey in releasedUps)
         {
             NoteReplayEcho(virtualKey, isDown: false);
-            _sink.KeyUp(virtualKey);
+            TryInject(() => _sink.KeyUp(virtualKey));
+        }
+    }
+
+    /// <summary>
+    /// 一次注入的最外层兜底（S7）。**不给回调抛异常**：这里跑在钩子线程上，
+    /// 抛出会被外层 catch 记成"输入线程异常"，反而掩盖真正的问题。
+    /// </summary>
+    private void TryInject(Action inject)
+    {
+        try
+        {
+            inject();
+        }
+        catch (Exception ex)
+        {
+            _counters.OnInjectionFailure();
+
+            // 不在这里写日志（回调里不写日志，见 HookCallback 的说明）；只留最后错误，
+            // 由 status.json 的 lastError 字段带出去。
+            _lastError = "回放注入失败：" + ex.Message;
         }
     }
 
@@ -348,6 +383,16 @@ public sealed class InputHost : IDisposable
         return NativeMethods.PostMessageW(_hwnd, NativeMethods.WmAppSimulateHookDrop, IntPtr.Zero, IntPtr.Zero);
     }
 
+    /// <summary>
+    /// 仅用于验收：让输入线程抛一次异常，用来验证 S3（异常后由线程池重建，钩子与看门狗一起回来）。
+    /// 正常运行路径绝不会触发它。
+    /// </summary>
+    public bool SimulateThreadFault()
+    {
+        if (_hwnd == IntPtr.Zero) return false;
+        return NativeMethods.PostMessageW(_hwnd, NativeMethods.WmAppSimulateThreadFault, IntPtr.Zero, IntPtr.Zero);
+    }
+
     private void DropHookForTest()
     {
         if (_hook.IsInstalled)
@@ -405,7 +450,7 @@ public sealed class InputHost : IDisposable
             // 为什么在启动时就写：桌面探测是判定"钩子是否真的失明"的前提（锁屏/UAC/会话切换期间
             // 输入本来就不会送给我们的钩子），探测本身出问题（打不开、名字取不到）必须能在真机日志里
             // 一眼看到，而不是等某次判定出错才发现。顺带把探测缓存预热上。
-            InputDesktopIsOurs(_clock.NowMs);
+            ProbeDesktop(_clock.NowMs);
             _log.Event("INPUT_DESKTOP",
                 $"输入桌面={_desktopDescription}；会话={(InputDesktopProbe.IsRemoteSession() ? "远程" : "本地")}；" +
                 "锁屏/UAC/会话切换期间不做存活判定，回到本桌面时主动重装钩子");
@@ -427,12 +472,83 @@ public sealed class InputHost : IDisposable
             _counters.OnInputThreadFault();
             _log.Error("输入线程异常", ex);
             _ready.Set();
+
+            // S3（0.2.0）：0.1.5 在这里直接让线程结束 —— 看门狗是同一条线程上的 WM_TIMER，
+            // 跟着一起消失，而且窗口类名固定导致 Start() 再也起不来。结果是一次异常 =
+            // 整场会话没有热键。现在改成"置重建请求"，由线程池延时重建。
+            if (!_stopping) ScheduleRebuild(_lastError);
         }
         finally
         {
             Cleanup();
         }
     }
+
+    /// <summary>
+    /// 安排一次输入线程重建（S3）。限频：30 秒窗口内最多 3 次，避免"异常可复现"时变成重装风暴。
+    /// </summary>
+    private void ScheduleRebuild(string reason)
+    {
+        long now = _clock.NowMs;
+        if (now - _rebuildWindowStartMs > RebuildWindowMs)
+        {
+            _rebuildWindowStartMs = now;
+            _rebuildAttemptsInWindow = 0;
+        }
+
+        if (++_rebuildAttemptsInWindow > MaxRebuildsPerWindow)
+        {
+            if (Interlocked.Increment(ref _rebuildSuppressed) == 1)
+            {
+                _log.Error($"输入线程重建已达上限（{RebuildWindowMs / 1000} 秒内 {MaxRebuildsPerWindow} 次）：不再重建。" +
+                           "本次运行的热键可能已失效，请重启引擎");
+            }
+
+            return;
+        }
+
+        _log.Warn($"输入线程需要重建（{reason}）：{RebuildDelayMs} ms 后重试，第 {_rebuildAttemptsInWindow} 次");
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            Thread.Sleep(RebuildDelayMs);
+            if (_stopping) return;
+
+            _counters.OnInputThreadRebuilt();
+
+            // 输入状态一定不可信：清空吞键记录并通知引擎清掉按下集合与延迟窗口，
+            // 否则重建前后各按着一半的键会变成卡键。
+            _swallowedDown.Clear();
+            InputStateInvalidated?.Invoke("输入线程异常后重建");
+
+            // 窗口类名必须换新的：类一旦注册就无法在同一进程里重复注册（0.1.5 正是卡在这儿）。
+            _className = NextWindowClassName();
+            _hwnd = IntPtr.Zero;
+            _classAtom = 0;
+            _ready.Reset();
+            _startupHookFailed = false;
+
+            _thread = new Thread(ThreadMain)
+            {
+                IsBackground = true,
+                Name = "kmt-input-rebuild",
+            };
+            _thread.Start();
+
+            bool ok = _ready.Wait(TimeSpan.FromSeconds(5)) && !_startupHookFailed;
+            if (ok)
+            {
+                _log.Event("INPUT_THREAD_REBUILT", "输入线程已重建：钩子重新安装，输入状态已清空");
+            }
+            else
+            {
+                _log.Error("输入线程重建失败：" + (_lastError ?? "未知原因"));
+            }
+        });
+    }
+
+    private static string NextWindowClassName() =>
+        "KmtInputHostWindow." + Environment.ProcessId + "." + Interlocked.Increment(ref _instanceSequence);
 
     private void RegisterRawInput()
     {
@@ -639,6 +755,11 @@ public sealed class InputHost : IDisposable
                 DropHookForTest();
                 return IntPtr.Zero;
 
+            case NativeMethods.WmAppSimulateThreadFault:
+                // S3 的验收入口：在消息循环里抛一次，ThreadMain 的 catch 会走"重建"路径。
+                // 与 SimulateHookDrop 一样，只由显式调用触发，正常运行路径永远不会下发这条消息。
+                throw new InvalidOperationException("验收测试：模拟输入线程异常（S3）");
+
             case NativeMethods.WmPowerBroadcast:
                 int reason = wParam.ToInt32();
                 if (reason is NativeMethods.PbtApmResumeAutomatic or NativeMethods.PbtApmResumeSuspend)
@@ -837,7 +958,24 @@ public sealed class InputHost : IDisposable
         // 那段时间的"钩子静默"不是证据（2026-09-19 真机那次判定前 2 秒前台正是 LockApp）。
         // 回来时（离开够久）主动重装一次 —— Windows 完全可能在这期间把钩子摘掉，而我们在里面观察不到
         // （2026-09-22 实测失明 48.7 秒）。
-        bool inputOnOurDesktop = InputDesktopIsOurs(now);
+        InputDesktopState desktop = ProbeDesktop(now);
+
+        // S4：探测不可用时不猜。0.1.5 把"打不开"当成"不是我们的桌面"，于是看门狗一直抑制判定 ——
+        // 钩子真被摘掉也发现不了。现在这种情况既不判定也不抑制，只计数 + 限流记一行。
+        if (desktop == InputDesktopState.Unknown)
+        {
+            _counters.OnInputDesktopUnknown();
+            if (Interlocked.Increment(ref _livenessUnknownLogs) <= MaxLivenessRaceLogs)
+            {
+                _log.Event("INPUT_DESKTOP_UNKNOWN",
+                    $"输入桌面探测不可用（{_desktopDescription}）：这一拍既不做存活判定、也不抑制 —— " +
+                    "打不开既可能是安全桌面，也可能是权限不足，两者不能混成一个结论");
+            }
+
+            return;
+        }
+
+        bool inputOnOurDesktop = desktop == InputDesktopState.Ours;
         if (HandleDesktopTransition(inputOnOurDesktop, now)) return;
 
         long hookLast = Interlocked.Read(ref _lastHookEventMs);
@@ -909,19 +1047,20 @@ public sealed class InputHost : IDisposable
 
     /// <summary>
     /// 输入桌面探测（带缓存）：热路径上不做内核往返，最多每 <see cref="DesktopProbeTtlMs"/> 毫秒探一次。
+    /// S4：返回三态 —— Unknown 表示探测本身不可用，调用方必须既不判定也不抑制。
     /// </summary>
-    private bool InputDesktopIsOurs(long now)
+    private InputDesktopState ProbeDesktop(long now)
     {
         if (_lastDesktopProbeMs >= 0 && now - _lastDesktopProbeMs < DesktopProbeTtlMs)
         {
-            return _lastDesktopProbeIsOurs;
+            return _lastDesktopProbeState;
         }
 
-        bool ours = InputDesktopProbe.IsOurDesktopCurrentInput(out string description);
+        InputDesktopState state = InputDesktopProbe.ProbeCurrentInput(out string description);
         _lastDesktopProbeMs = now;
-        _lastDesktopProbeIsOurs = ours;
+        _lastDesktopProbeState = state;
         _desktopDescription = description;
-        return ours;
+        return state;
     }
 
     /// <summary>

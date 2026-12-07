@@ -40,7 +40,9 @@ public sealed class RuntimeCounters
     private long _slowCallbacks;
     private long _stateResetsByInvalidation;
     private long _stateResetsByAppSetSwitch;
+    private long _injectionFailures;
     private long _inputThreadFaults;
+    private long _inputThreadRebuilds;
     private long _matchRejections;
     private long _keyUpsWithoutDown;
     private long _livenessRacesIgnored;
@@ -48,6 +50,7 @@ public sealed class RuntimeCounters
     private long _livenessSessionIgnored;
     private long _inputDesktopAway;
     private long _inputDesktopReturns;
+    private long _inputDesktopUnknown;
     private long _rawEventsWithoutVKey;
 
     /// <summary>
@@ -83,7 +86,14 @@ public sealed class RuntimeCounters
 
     /// <summary>因切换应用套清空上一个套按下集合的次数 —— 正常现象。</summary>
     public long StateResetsByAppSetSwitch => Interlocked.Read(ref _stateResetsByAppSetSwitch);
+
+    /// <summary>回放注入失败次数（S7）。非 0 就说明有键可能被卡住过，值得查。</summary>
+    public long InjectionFailures => Interlocked.Read(ref _injectionFailures);
+    /// <summary>输入宿主报告的错误次数（含钩子安装失败）。</summary>
     public long InputThreadFaults => Interlocked.Read(ref _inputThreadFaults);
+
+    /// <summary>输入线程被重建的次数（S3）。</summary>
+    public long InputThreadRebuilds => Interlocked.Read(ref _inputThreadRebuilds);
     public long MatchRejections => Interlocked.Read(ref _matchRejections);
     public long KeyUpsWithoutDown => Interlocked.Read(ref _keyUpsWithoutDown);
 
@@ -110,6 +120,9 @@ public sealed class RuntimeCounters
 
     /// <summary>输入桌面回来时主动重装钩子的次数（离开够久才算）。</summary>
     public long InputDesktopReturns => Interlocked.Read(ref _inputDesktopReturns);
+
+    /// <summary>输入桌面探测不可用（打不开/取不到名字）的次数（S4）。</summary>
+    public long InputDesktopUnknown => Interlocked.Read(ref _inputDesktopUnknown);
 
     /// <summary>
     /// Raw Input 里那些**永远不会**变成键盘事件的报文数（虚拟键码 0x00/0xFF 的无映射报文）。
@@ -201,6 +214,9 @@ public sealed class RuntimeCounters
 
     public void OnPluginLoadFailure() => Interlocked.Increment(ref _pluginLoadFailures);
 
+    /// <summary>输入线程因异常被重建的次数（S3）。0.1.5 里一次异常就是"整场没热键"，没有重建这回事。</summary>
+    public void OnInputThreadRebuilt() => Interlocked.Increment(ref _inputThreadRebuilds);
+
     /// <summary>
     /// 输入状态被清空（0.2.0 S6 拆分）。两种来源的语义完全不同，混在一个计数里会让判据失效：
     /// 切套是**正常**的（每次前台变化都可能发生，Alt+Tab 一次就有），
@@ -210,6 +226,12 @@ public sealed class RuntimeCounters
 
     /// <summary>切换应用套导致清空上一个套的按下集合（正常现象，不是异常）。</summary>
     public void OnStateResetByAppSetSwitch() => Interlocked.Increment(ref _stateResetsByAppSetSwitch);
+
+    /// <summary>
+    /// 回放注入失败的次数（S7）。SendInput 只发出部分事件时会抛（UIPI / 受保护前台 / 安全桌面），
+    /// 0.1.5 就那样抛出去，被扣住的键于是永久留在按下状态。
+    /// </summary>
+    public void OnInjectionFailure() => Interlocked.Increment(ref _injectionFailures);
 
     public void OnInputThreadFault() => Interlocked.Increment(ref _inputThreadFaults);
 
@@ -234,6 +256,12 @@ public sealed class RuntimeCounters
     /// <summary>输入桌面回来并主动重装钩子的次数。</summary>
     public void OnInputDesktopReturn() => Interlocked.Increment(ref _inputDesktopReturns);
 
+    /// <summary>
+    /// 输入桌面探测不可用（打不开、名字取不到）的次数（S4）。这类拍既不做存活判定也不抑制 ——
+    /// 0.1.5 把它当成"不是我们的桌面"，于是钩子真被摘掉时一直抑制、发现不了。
+    /// </summary>
+    public void OnInputDesktopUnknown() => Interlocked.Increment(ref _inputDesktopUnknown);
+
     /// <summary>Raw Input 收到无映射键盘报文的次数（钩子不可能看到，不作为存活证据）。</summary>
     public void OnRawEventWithoutVKey() => Interlocked.Increment(ref _rawEventsWithoutVKey);
 
@@ -245,7 +273,7 @@ public sealed class RuntimeCounters
         lastRawInputMs < 0 ? -1 : nowMs - lastRawInputMs,
         CallbackBuckets(),
         LivenessBriefIgnored, LivenessSessionIgnored, InputDesktopAway, InputDesktopReturns, HookPlannedReinstalls,
-        StateResetsByInvalidation, StateResetsByAppSetSwitch);
+        StateResetsByInvalidation, StateResetsByAppSetSwitch, InjectionFailures, InputDesktopUnknown, InputThreadRebuilds);
 }
 
 /// <summary>某一时刻的计数快照，用于 write 状态文件与 report 输出。</summary>
@@ -277,4 +305,7 @@ public readonly record struct CounterSnapshot(
     long InputDesktopReturns = 0,
     long HookPlannedReinstalls = 0,
     long StateResetsByInvalidation = 0,
-    long StateResetsByAppSetSwitch = 0);
+    long StateResetsByAppSetSwitch = 0,
+    long InjectionFailures = 0,
+    long InputDesktopUnknown = 0,
+    long InputThreadRebuilds = 0);

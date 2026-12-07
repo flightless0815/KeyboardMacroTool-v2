@@ -471,9 +471,9 @@ internal static class Program
         // 输入桌面探测自检（2026-09-23 新增）：它是"钩子是否真的失明"这条判定的前提 ——
         // 锁屏/UAC/会话切换期间输入本来就不会送给普通桌面的钩子，那时"钩子静默"不是证据。
         // P/Invoke 写错（名字取不到、句柄打不开）必须在这里立刻暴露，而不是等某次判定给出错误结论。
-        bool onOurDesktop = InputDesktopProbe.IsOurDesktopCurrentInput(out string desktopName);
+        InputDesktopState desktopState = InputDesktopProbe.ProbeCurrentInput(out string desktopName);
         Console.WriteLine();
-        Console.WriteLine($"输入桌面探测    : {desktopName} → 输入{(onOurDesktop ? "落在" : "不落在")}本会话桌面；" +
+        Console.WriteLine($"输入桌面探测    : {desktopName} → {desktopState}；" +
                           $"会话={(InputDesktopProbe.IsRemoteSession() ? "远程" : "本地")}");
 
         if (desktopName.Length == 0 || desktopName.StartsWith("(", StringComparison.Ordinal))
@@ -482,7 +482,14 @@ internal static class Program
             return ExitFail;
         }
 
-        if (!onOurDesktop)
+        if (desktopState == InputDesktopState.Unknown)
+        {
+            Console.WriteLine("[失败] 输入桌面探测不可用（打不开或取不到名字）：这一轮无法判定钩子存活，");
+            Console.WriteLine("       引擎在这期间既不判定也不抑制（0.2.0 S4），验收结论无效（退出码 3）");
+            return 3;
+        }
+
+        if (desktopState == InputDesktopState.NotOurs)
         {
             Console.WriteLine("[注意] 当前输入不在本会话桌面上（锁屏 / UAC / 远程会话？）：");
             Console.WriteLine("       引擎在这期间**不做**存活判定，因此本轮的『误判抑制增量』多半是 0 ——");
