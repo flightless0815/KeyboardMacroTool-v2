@@ -1445,12 +1445,15 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// </param>
     private bool OnKeyEvent(int virtualKey, bool isDown, ref CallbackSegments segments)
     {
+        // L5：时刻由输入层取一次带下来；取不到才自己取。
+        long now = segments.NowMs != 0 ? segments.NowMs : MonotonicClock.NowMs;
+
         // 录制优先于一切：录制期间不判定任何宏，所有按键都被吞掉。
         // 这一条是"能录出 win+Lshift+copilot+…"的前提 —— 不吞的话系统会先弹出 Copilot/搜索。
         HotkeyRecordingSession? recording = Volatile.Read(ref _recording);
         if (recording is { IsActive: true })
         {
-            bool swallow = recording.OnKey(virtualKey, isDown, MonotonicClock.NowMs,
+            bool swallow = recording.OnKey(virtualKey, isDown, now,
                 out HotkeyRecordingEnd? ended, out int[]? keys);
 
             if (ended is { } reason)
@@ -1511,7 +1514,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         // 延迟窗口内的释放事件同样扣住（回放计划会把已经松开的键补上 up）。
         if (_leaderHold.IsActive)
         {
-            _leaderHold.OnKey(virtualKey, isDown: false, continuesSequence: true, MonotonicClock.NowMs,
+            _leaderHold.OnKey(virtualKey, isDown: false, continuesSequence: true, now,
                 out LeaderHoldEnd end, out LeaderReplayPlan? plan);
             if (plan is not null)
             {
@@ -1535,7 +1538,8 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// </summary>
     private bool OnLeaderAwareKeyDown(AppSetRuntime runtime, int virtualKey, ref CallbackSegments segments)
     {
-        long now = MonotonicClock.NowMs;
+        // L5：时刻由输入层带下来，不再自己取一次。
+        long now = segments.NowMs != 0 ? segments.NowMs : MonotonicClock.NowMs;
         TriggerDecision decision = runtime.Engine.OnKeyDown(virtualKey, now);
         segments.Judged = MonotonicClock.RawTicks;
         FlushAppSetSwitchLog();
@@ -1641,7 +1645,10 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// </summary>
     private void ReplayLeaderHold(LeaderReplayPlan plan)
     {
-        _input?.ReplayKeys(plan.MissingDowns, plan.ReleasedUps);
+        // L1（0.2.0）：只把计划排进输入线程的待办，**不在钩子回调里注入**。
+        // SendInput 是内核往返，而且注入事件还要再走一遍我们自己的钩子链 —— 实测贴着回放的
+        // 两次慢回调是 11.8 / 12.2 毫秒，历史最高一次 426 毫秒。
+        _input?.QueueReplay(plan.MissingDowns, plan.ReleasedUps);
 
         if (_logTriggers)
         {
@@ -1721,8 +1728,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         int slot = (int)(head & TriggerRingMask);
         _triggerRingMacro[slot] = macroIndex;
         _triggerRingKey[slot] = virtualKey;
-        // 存绝对时刻而不是"自启动以来的毫秒"：长跑日志里要能和心跳、日志行直接对照时间。
-        _triggerRingTime[slot] = DateTime.Now.Ticks;
+
+        // L4（0.2.0）：存**单调毫秒**而不是 DateTime.Now.Ticks。
+        // 0.1.5 在钩子回调里取本地区墙钟（时区换算 + 系统时间读取），而这里只需要一个
+        // "能换算回时间戳"的差值；换算放到排空日志的线程上做（那里本来就在拼字符串）。
+        _triggerRingTime[slot] = MonotonicClock.NowMs;
         Volatile.Write(ref _triggerRingHead, head + 1);
     }
 
@@ -1797,14 +1807,17 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             int slot = (int)(tail & TriggerRingMask);
             int macroIndex = _triggerRingMacro[slot];
             string name = macroIndex >= 0 && macroIndex < macros.Count ? macros[macroIndex].Name : "?";
-            string when = new DateTime(_triggerRingTime[slot]).ToString("HH:mm:ss.fff");
+
+            // L4：环里存的是单调毫秒，换算回墙钟在这里做（这一线程本来就在拼字符串）。
+            DateTimeOffset at = _startedAt.AddMilliseconds(_triggerRingTime[slot] - _startedMonoMs);
+            string when = at.ToLocalTime().ToString("HH:mm:ss.fff");
             _log.Event("TRIGGER", $"宏「{name}」被触发（键码 {_triggerRingKey[slot]}，{when}）");
 
             // 触发事件只在**这里**发布：由触发环形缓冲的消费端做，钩子回调里一个字节都不碰 IPC
             // （回调仍然只写预分配数组，这是 M1 用 26ms 回调尾巴换来的教训）。
             _ipc?.Publish(IpcEventKinds.Trigger,
                 $"{{\"macroIndex\":{macroIndex},\"macroName\":{JsonSerializer.Serialize(name)}," +
-                $"\"key\":{_triggerRingKey[slot]},\"at\":{JsonSerializer.Serialize(_triggerRingTime[slot])}}}");
+                $"\"key\":{_triggerRingKey[slot]},\"at\":{at.LocalDateTime.Ticks}}}");
 
             tail++;
         }

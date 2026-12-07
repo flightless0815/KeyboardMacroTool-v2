@@ -42,6 +42,9 @@ internal static class NativeMethods
     /// <summary>自定义（仅验收测试用）：让输入线程抛一次异常，验证"异常后重建"（S3）。</summary>
     internal const uint WmAppSimulateThreadFault = WmApp + 3;
 
+    /// <summary>自定义：有回放待办，请在当前钩子回调返回之后注入（L1，0.2.0）。</summary>
+    internal const uint WmAppReplayKeys = WmApp + 4;
+
     internal const uint RidInput = 0x10000003;
     internal const uint RimTypeKeyboard = 1;
     internal const uint RidevInputSink = 0x00000100;

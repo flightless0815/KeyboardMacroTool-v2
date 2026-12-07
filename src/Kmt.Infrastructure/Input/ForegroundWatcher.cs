@@ -45,6 +45,18 @@ public sealed class ForegroundWatcher
     private string? _lastPolledName;
 
     /// <summary>
+    /// 最近一轮轮询发布的结果（L2，0.2.0）：(窗口句柄, 进程号, 进程名) 一起替换。
+    ///
+    /// 为什么需要它：按键路径原本每键都要 <c>GetForegroundWindow</c> +
+    /// <c>GetWindowThreadProcessId</c> + 取锁 + 查字典。轮询线程 300 毫秒前刚算过同一件事，
+    /// 却没人把它交出来。现在按键路径先比窗口句柄 —— 命中就直接拿名字，不调第二个系统调用、
+    /// 不取锁、不查字典。整体替换的理由：分开读写会拿到"新窗口 + 旧名字"。
+    /// </summary>
+    private sealed record ForegroundSnapshot(IntPtr Window, uint ProcessId, string? Name);
+
+    private ForegroundSnapshot? _published;
+
+    /// <summary>
     /// 验收测试用：假装前台按这个序列变化（每次轮询取下一个，最后一个重复）。
     /// 元素为空串表示"这一拍没有前台窗口"。
     ///
@@ -93,6 +105,7 @@ public sealed class ForegroundWatcher
         if (window == _lastPolledWindow && processId == _lastPolledPid && _lastPolledName is not null)
         {
             LastProcessName = _lastPolledName;
+            Publish(window, processId, _lastPolledName);
             return _lastPolledName;
         }
 
@@ -106,8 +119,13 @@ public sealed class ForegroundWatcher
         _lastPolledWindow = window;
         _lastPolledPid = processId;
         _lastPolledName = name.Length > 0 ? name : null;   // 这次没读到就下次重试，不缓存"空名字"
+        Publish(window, processId, _lastPolledName);
         return LastProcessName;
     }
+
+    /// <summary>发布最新一轮探测结果（只有轮询线程会写）。</summary>
+    private void Publish(IntPtr window, uint processId, string? name) =>
+        Volatile.Write(ref _published, new ForegroundSnapshot(window, processId, name));
 
     /// <summary>写入缓存并维持条数上限（超出按最旧淘汰）。只在锁内调用。</summary>
     private void CacheName(uint processId, string name)
@@ -159,8 +177,17 @@ public sealed class ForegroundWatcher
         }
 
         IntPtr window = NativeMethods.GetForegroundWindow();
-        uint processId = ProcessIdOf(window);
         LastWindow = window;
+
+        // L2：先比窗口句柄。命中就说明"上一次轮询算的就是这个窗口"，名字直接可用。
+        ForegroundSnapshot? snapshot = Volatile.Read(ref _published);
+        if (snapshot is not null && snapshot.Window == window && snapshot.Name is { Length: > 0 })
+        {
+            name = snapshot.Name;
+            return true;
+        }
+
+        uint processId = ProcessIdOf(window);
 
         if (processId == 0) return false;
 

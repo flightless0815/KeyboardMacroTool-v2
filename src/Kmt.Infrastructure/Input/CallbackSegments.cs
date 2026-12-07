@@ -20,6 +20,12 @@ public delegate bool KeyEventCallback(int virtualKey, bool isDown, ref CallbackS
 /// </summary>
 public struct CallbackSegments
 {
+    /// <summary>
+    /// 本次回调的单调时刻（毫秒），由输入层取一次往下传（L5）。
+    /// 0.1.5 在回调里各自取时 2–3 次，同一个事件算出不同的"现在"。
+    /// </summary>
+    public long NowMs;
+
     /// <summary>回调入口。</summary>
     public long Entry;
 

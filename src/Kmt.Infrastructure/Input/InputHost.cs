@@ -91,6 +91,16 @@ public sealed class InputHost : IDisposable
     /// </summary>
     private const int ReplayEchoCapacity = 64;
     private const int ReplayEchoWindowMs = 1_000;
+
+    /// <summary>待办回放的小环（L1）：只在输入线程上读写，不需要锁。满了就当场注入。</summary>
+    private const int PendingReplayCapacity = 8;
+
+    private readonly PendingReplay[] _replayQueue = new PendingReplay[PendingReplayCapacity];
+    private int _replayQueueCount;
+
+    private readonly record struct PendingReplay(
+        IReadOnlyList<int> MissingDowns,
+        IReadOnlyList<int> ReleasedUps);
     private readonly int[] _replayEchoKey = new int[ReplayEchoCapacity];
     private readonly int[] _replayEchoKind = new int[ReplayEchoCapacity];   // 0 空 / 1 按下 / 2 松开
     private readonly long[] _replayEchoMs = new long[ReplayEchoCapacity];
@@ -276,6 +286,56 @@ public sealed class InputHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// 把一次回放排进输入线程的待办（L1，0.2.0）。
+    ///
+    /// 为什么不能在钩子回调里直接注入：<c>SendInput</c> 是一次内核往返，注入的事件还要再走一遍
+    /// 钩子链 —— 实测贴着 leader 回放的那两次慢回调是 11.8 / 12.2 毫秒，历史最高 426 毫秒。
+    /// 这里只把两个数组的引用塞进预分配小环、PostMessage 一个 WM_APP；注入发生在**当前回调返回之后**
+    /// 的下一条消息里。顺序不受影响：注入事件本来就会被排在当前事件之后处理。
+    ///
+    /// 只在输入线程上调用（钩子回调里），因此环不需要锁。
+    /// </summary>
+    public void QueueReplay(IReadOnlyList<int> missingDowns, IReadOnlyList<int> releasedUps)
+    {
+        if (missingDowns.Count == 0 && releasedUps.Count == 0) return;
+
+        // 环满（极端情况：连续多次回放且消息循环没跟上）：宁可当场注入，也不能把键丢掉。
+        if (_replayQueueCount >= PendingReplayCapacity)
+        {
+            ReplayKeys(missingDowns, releasedUps);
+            return;
+        }
+
+        bool wasEmpty = _replayQueueCount == 0;
+        _replayQueue[_replayQueueCount++] = new PendingReplay(missingDowns, releasedUps);
+
+        if (!wasEmpty) return;
+
+        if (_hwnd == IntPtr.Zero)
+        {
+            // 窗口还没建好（理论上不会发生）：当场做完，别把键留住。
+            DrainPendingReplays();
+            return;
+        }
+
+        NativeMethods.PostMessageW(_hwnd, NativeMethods.WmAppReplayKeys, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    /// <summary>把待办回放全部做完（在输入线程的消息循环里调用，已不在钩子回调内）。</summary>
+    private void DrainPendingReplays()
+    {
+        int count = _replayQueueCount;
+        _replayQueueCount = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            PendingReplay pending = _replayQueue[i];
+            _replayQueue[i] = default;
+
+            ReplayKeys(pending.MissingDowns, pending.ReleasedUps);
+        }
+    }
     /// <summary>
     /// 一次注入的最外层兜底（S7）。**不给回调抛异常**：这里跑在钩子线程上，
     /// 抛出会被外层 catch 记成"输入线程异常"，反而掩盖真正的问题。
@@ -652,7 +712,11 @@ public sealed class InputHost : IDisposable
             {
                 var data = Marshal.PtrToStructure<NativeMethods.KbdLlHookStruct>(lParam);
 
-                Interlocked.Exchange(ref _lastHookEventMs, _clock.NowMs);
+                // L5：这一次回调只取一次墙钟/单调时刻，往下传给引擎（0.1.5 各取各的，能取 2–3 次）。
+                long nowMs = _clock.NowMs;
+                segments.NowMs = nowMs;
+
+                Interlocked.Exchange(ref _lastHookEventMs, nowMs);
                 Interlocked.Exchange(ref _rawEventsSinceHook, 0);   // 钩子刚证明自己是活的
                 Interlocked.Exchange(ref _firstRawEventSinceHookMs, -1);
                 _counters.OnKeyEvent();
@@ -759,6 +823,11 @@ public sealed class InputHost : IDisposable
                 // S3 的验收入口：在消息循环里抛一次，ThreadMain 的 catch 会走"重建"路径。
                 // 与 SimulateHookDrop 一样，只由显式调用触发，正常运行路径永远不会下发这条消息。
                 throw new InvalidOperationException("验收测试：模拟输入线程异常（S3）");
+
+            case NativeMethods.WmAppReplayKeys:
+                // L1：回放待办在这里执行 —— 已经不在钩子回调里了，SendInput 的内核往返不占回调时间。
+                DrainPendingReplays();
+                return IntPtr.Zero;
 
             case NativeMethods.WmPowerBroadcast:
                 int reason = wParam.ToInt32();

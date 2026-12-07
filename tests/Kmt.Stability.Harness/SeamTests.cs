@@ -178,6 +178,38 @@ internal static class SeamTests
         Check(ref failures, hook.InstallCount > installsBefore, "重建后应当重新安装钩子");
         Check(ref failures, host.IsHookInstalled, "重建完成后 IsHookInstalled 应当为 true");
 
+        // ---- L1：回放必须排到"当前回调返回之后"，不能占用回调时间 ----
+        sink.Events.Clear();
+        host.KeyEventHandler = (int virtualKey, bool isDown, ref CallbackSegments segments) =>
+        {
+            // 模拟引擎在 leader 扣住之后要求回放：这一步只排队，不注入。
+            host.QueueReplay(new[] { 0x41 }, new[] { 0x42 });
+            return false;
+        };
+
+        IntPtr buffer2 = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.KbdLlHookStruct>());
+        try
+        {
+            Marshal.StructureToPtr(new NativeMethods.KbdLlHookStruct { VkCode = 0x42, ScanCode = 0x1F, Flags = 0 }, buffer2, false);
+            hook.Callback?.Invoke(0, (IntPtr)NativeMethods.WmKeyDown, buffer2);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer2);
+        }
+
+        Check(ref failures, sink.Events.Count == 0,
+            $"回放不得在钩子回调里执行（实测回调期间已注入 {sink.Events.Count} 个事件）");
+
+        var replayDeadline = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < replayDeadline && sink.Events.Count == 0)
+        {
+            Thread.Sleep(20);
+        }
+
+        Check(ref failures, sink.Events.Count == 2 && sink.Events[0] == "down:65" && sink.Events[1] == "up:66",
+            $"回放应在当前回调返回之后完成（实测 [{string.Join(", ", sink.Events)}]）");
+
         Console.WriteLine(failures == 0 ? "SEAMS: PASS" : $"SEAMS: FAIL（{failures} 项）");
         return failures == 0 ? 0 : 1;
     }
