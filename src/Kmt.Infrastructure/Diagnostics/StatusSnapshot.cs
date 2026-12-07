@@ -360,7 +360,11 @@ public sealed class StatusSnapshot
         milliseconds < 0 ? "(尚无记录)" : $"{milliseconds} ms 前";
 
     /// <summary>字节 → 人类可读的 MB（判读只看量级，一位小数足够）。</summary>
-    private static string FormatMb(long bytes) => bytes <= 0 ? "(未知)" : $"{bytes / 1024.0 / 1024.0:F1} MB";
+    /// <summary>
+    /// 字节数 → 人类可读。**0 是一个真实的值**（例如首次 GC 之前的 LOH），只有 -1 表示取不到 ——
+    /// 0.2.0 之前把 0 也印成"(未知)"，于是"--report"里会出现"LOH (未知)"这种自相矛盾的判读。
+    /// </summary>
+    private static string FormatMb(long bytes) => bytes < 0 ? "(未知)" : $"{bytes / 1024.0 / 1024.0:F1} MB";
 
     /// <summary>
     /// 说明钩子事件数与 Raw Input 事件数的关系。方向很重要：

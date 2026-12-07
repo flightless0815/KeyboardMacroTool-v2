@@ -40,8 +40,9 @@ public readonly record struct ProcessMetrics(
     {
         GCMemoryInfo info = GC.GetGCMemoryInfo();
 
-        // GenerationInfo 四段依次是 Gen0 / Gen1 / Gen2 / LOH。
-        long loh = info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].SizeAfterBytes : 0;
+        // GenerationInfo 四段依次是 Gen0 / Gen1 / Gen2 / LOH。拿不到就报 -1（"未知"），
+        // 而 0 是真实值（首次 GC 之前 LOH 里确实什么都没有）。
+        long loh = info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].SizeAfterBytes : -1;
 
         Process self = Self;
 
