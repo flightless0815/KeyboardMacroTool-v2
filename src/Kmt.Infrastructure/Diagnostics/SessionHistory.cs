@@ -20,7 +20,12 @@ public sealed record SessionRecord(
     [property: JsonPropertyName("keyUpsWithoutDown")] long KeyUpsWithoutDown,
     [property: JsonPropertyName("matchRejections")] long MatchRejections,
     [property: JsonPropertyName("configSource")] string? ConfigSource,
-    [property: JsonPropertyName("endedBy")] string? EndedBy);
+    [property: JsonPropertyName("endedBy")] string? EndedBy = null,
+    // 0.2.0（M3/S6）：计划内重装与 stateResets 拆分。历史记录里也要能解释它们，
+    // 否则 --report 里那 300 次"计划内重装"和"切套 vs 钩子重装"仍然无处归因。
+    [property: JsonPropertyName("hookPlannedReinstalls")] long HookPlannedReinstalls = 0,
+    [property: JsonPropertyName("stateResetsByInvalidation")] long StateResetsByInvalidation = 0,
+    [property: JsonPropertyName("stateResetsByAppSetSwitch")] long StateResetsByAppSetSwitch = 0);
 
 /// <summary>
 /// 会话历史：每次引擎停止时追加一行汇总。
@@ -66,6 +71,11 @@ public static class SessionHistoryStore
         [property: JsonPropertyName("keyUpsWithoutDown")] long KeyUpsWithoutDown = 0,
         [property: JsonPropertyName("matchRejections")] long MatchRejections = 0,
         [property: JsonPropertyName("configSource")] string? ConfigSource = null,
+        // 0.2.0（M3）：计划内重装单列之后，历史记录也要能解释它，否则 --report 里那 300 次重装仍无处归因。
+        [property: JsonPropertyName("hookPlannedReinstalls")] long HookPlannedReinstalls = 0,
+        // 0.2.0（S6）：stateResets 的拆分（旧 stateResets 仍等于两者之和）。
+        [property: JsonPropertyName("stateResetsByInvalidation")] long StateResetsByInvalidation = 0,
+        [property: JsonPropertyName("stateResetsByAppSetSwitch")] long StateResetsByAppSetSwitch = 0,
         // 0.2.0（S9）：进程启动时间。只靠 pid 判断"上一场还活着"会被 PID 复用骗到，
         // 于是明明已经死掉的会话被当成活的、一整段时长既不进历史也不算未正常结束。
         // 旧标记没有这个字段（= 0）→ 跳过校验，行为与 0.1.5 一致。
@@ -135,6 +145,9 @@ public static class SessionHistoryStore
                 snapshot.ConfigSource)
             {
                 ProcessStartTicks = processStartTicks,
+                HookPlannedReinstalls = snapshot.HookPlannedReinstalls,
+                StateResetsByInvalidation = snapshot.StateResetsByInvalidation,
+                StateResetsByAppSetSwitch = snapshot.StateResetsByAppSetSwitch,
             };
 
             WriteRunningMarker(directory, profile, marker);
@@ -178,7 +191,10 @@ public static class SessionHistoryStore
             previous.KeyUpsWithoutDown,
             previous.MatchRejections,
             previous.ConfigSource,
-            "未正常结束（按最后一次状态快照补记）");
+            "未正常结束（按最后一次状态快照补记）",
+            previous.HookPlannedReinstalls,
+            previous.StateResetsByInvalidation,
+            previous.StateResetsByAppSetSwitch);
 
         TryAppend(directory, record);
     }

@@ -1738,7 +1738,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     // ---------------- 钩子线程诊断：只入队，**不在回调里写日志** ----------------
     //
     // 背景（2026-09-23 复盘）：真机日志里 2026-09-17 19:43:29 那行"回调耗时偏高：10271 微秒"，
-    // 时间点正好落在 LEADER_REPLAY 那一行写完之后 —— 也就是说那 10 毫秒是**在钩子回调里写日志**
+    // 时间点正好落在钩子诊断（HOOK_DIAG）那一行写完之后 —— 也就是说那 10 毫秒是**在钩子回调里写日志**
     // 造成的（日志锁 + 缓冲写满时的真实文件写入）。契约写得很清楚：回调零分配、不做 IO；
     // 而系统对低级钩子的容忍度只有几百毫秒，几次这样的尾巴叠起来就可能被静默摘钩。
     //
@@ -2359,13 +2359,16 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         try { _ipc?.Stop(endedBy, TimeSpan.FromSeconds(1)); }
         catch (Exception ex) { _log?.Error("停止 IPC 服务端失败", ex); }
 
-        _statusTimer?.Dispose();
-        _hookDropTimer?.Dispose();
-        _shutdownSimulationTimer?.Dispose();
-        _heartbeatTimer?.Dispose();
-        _foregroundTimer?.Dispose();   // A1：0.1.5 建了它却从不 Dispose
-        WriteStatusFile();
+        // M1（0.2.0）：定时器统一回收 —— 0.1.5 是手写清单，_foregroundTimer 因此漏了整整一个版本。
+        foreach (System.Threading.Timer? timer in new[]
+                 {
+                     _statusTimer, _hookDropTimer, _shutdownSimulationTimer, _heartbeatTimer, _foregroundTimer,
+                 })
+        {
+            timer?.Dispose();
+        }
 
+        WriteStatusFile();
         // 钩子状态必须在释放输入宿主之前取：否则记录里一律写成"钩子未安装"，与事实不符。
         // （已在进入停止流程时取过一次，这里不再重复记账。）
 
@@ -2412,7 +2415,10 @@ public sealed class EngineHost : IDisposable, IIpcEngine
                 final.KeyUpsWithoutDown,
                 final.MatchRejections,
                 final.ConfigSource,
-                hookWasInstalled ? endedBy : endedBy + "（结束时钩子未安装）");
+                hookWasInstalled ? endedBy : endedBy + "（结束时钩子未安装）",
+                final.HookPlannedReinstalls,
+                final.StateResetsByInvalidation,
+                final.StateResetsByAppSetSwitch);
 
             if (!SessionHistoryStore.TryAppend(_options.ConfigDirectory, record))
             {

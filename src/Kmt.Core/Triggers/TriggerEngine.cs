@@ -14,14 +14,14 @@ public readonly record struct TriggerDecision(int MacroIndex, bool Swallow, bool
 
     /// <summary>
     /// 有一条宏已经**完成匹配**，但因为"还有更长候选活着"而被扣住没触发 —— 键要吞掉，
-    /// 等修饰键放开 / 超时再取最长结算（见 <see cref="TriggerEngine.OnKeyUp"/> 与 `HOLD_WAIT` 日志）。
+    /// 等修饰键放开 / 超时再取最长结算（见 <see cref="TriggerEngine.OnKeyUp"/> 与引擎日志里的 `HOOK_DIAG` 行）。
     /// </summary>
     public static readonly TriggerDecision HoldForLonger = new(-1, true, false, HeldForLonger: true);
 
     /// <summary>
     /// 与 <see cref="HoldForLonger"/> 相同，但**带上被扣住的那条宏**（<see cref="HeldMacroIndex"/>）。
     /// <see cref="MacroIndex"/> 保持 -1：它表示"没有触发"，触发判定一律看 <see cref="Fired"/>。
-    /// 没有这个下标，`HOLD_WAIT` 日志只能写"宏「?」"—— 而"按了没反应"的诊断全靠那一行。
+    /// 没有这个下标，引擎只能写出"宏「?」"—— 而"按了没反应"的诊断全靠那一行。
     /// </summary>
     public static TriggerDecision Hold(int macroIndex) => new(-1, true, false, HeldForLonger: true, HeldMacroIndex: macroIndex);
 
