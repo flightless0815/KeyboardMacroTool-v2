@@ -20,6 +20,11 @@ namespace Kmt.Infrastructure.Diagnostics;
 /// <param name="GcHeapCommittedBytes">GC 堆已提交（含空闲段；长期上涨而活动平稳 = 棘轮/碎片）。</param>
 /// <param name="GcHeapLiveBytes">GC 堆当前活动字节（长期上涨 = 可能有对象被持有）。</param>
 /// <param name="LohBytes">大对象堆大小。</param>
+/// <remarks>
+/// 0.2.0（A0）：<see cref="Sample"/> 每次都会先 <c>Refresh()</c> 进程句柄 —— 0.1.5 不刷新，
+/// 报出来的是句柄第一次读数（实测同一时刻私有内存只报真实值的 38%），而这几项又是
+/// "内存有没有涨"的唯一判读口径，过期值比没有值更危险。
+/// </remarks>
 public readonly record struct ProcessMetrics(
     long WorkingSetBytes,
     long PrivateBytes,
@@ -39,6 +44,12 @@ public readonly record struct ProcessMetrics(
         long loh = info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].SizeAfterBytes : 0;
 
         Process self = Self;
+
+        // A0：**必须刷新**。自 0.1.5 起这个句柄是静态缓存的，不 Refresh 就永远返回
+        // 第一次读到的值（实测同刻 private 报 15.55 MB 而系统读数 40.4 MB）。
+        // 代价：每 5 秒一次计数刷新，与随后的线程枚举同一量级，可忽略。
+        self.Refresh();
+
         int threads;
         try
         {
@@ -49,12 +60,16 @@ public readonly record struct ProcessMetrics(
             threads = -1;   // 取不到就如实报 -1，不要假装是 0
         }
 
+        // TotalCommittedBytes 要等**第一次 GC 之后**才被填上（引擎启动后 50 秒都可能一次 Gen0
+        // 都没发生 —— 实测），拿它当"已提交"会长期显示 0；而 HeapSizeBytes 又冻结在上一次 GC。
+        // 两者互补：优先用真正实时的 TotalCommittedBytes，未填上时回落到 HeapSizeBytes。
+        long committed = info.TotalCommittedBytes;
+        if (committed <= 0) committed = info.HeapSizeBytes;
+
         return new ProcessMetrics(
             self.WorkingSet64,
             self.PrivateMemorySize64,
-            // HeapSizeBytes 从第一刻起就有值；TotalCommittedBytes 要等**第一次 GC 之后**才被填上
-            // （引擎启动后 50 秒都可能一次 Gen0 都没发生 —— 实测），拿它当"已提交"会长期显示 0。
-            info.HeapSizeBytes,
+            committed,
             GC.GetTotalMemory(forceFullCollection: false),
             loh,
             GC.CollectionCount(0),

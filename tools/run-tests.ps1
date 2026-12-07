@@ -102,6 +102,22 @@ Write-Host '===== shipped action plugins self-test ====='
 & $harnessExe catalog --config-dir (Join-Path $repoRoot '.tooling')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+Write-Host ''
+Write-Host '===== process metrics self-test (0.2.0 A0) ====='
+# ProcessMetrics.Sample must report the CURRENT process numbers. 0.1.5 cached the Process handle
+# without Refresh, so status.json reported 38% of the real private bytes. This segment allocates
+# 32 MB between two samples and fails if the second sample did not move.
+& $harnessExe metrics
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host ''
+Write-Host '===== input seam + callback segments self-test (0.2.0 layer 0/1) ====='
+# Drives the REAL InputHost hook callback through fake clock / fake sink / fake hook: proves the
+# seams are wired (so later S1/S2/S3/S7 cases have a road), that A2 segments are filled by both
+# sides and monotonic, and that replay goes through the injection seam.
+& $harnessExe seams --config-dir (Join-Path $repoRoot '.tooling')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 if ($Acceptance) {
     Write-Host ""
     # Run the acceptance suite as a child process so its exit code is unambiguous.

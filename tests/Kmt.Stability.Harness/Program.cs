@@ -55,6 +55,8 @@ internal static class Program
                 "store" => ConfigStoreTests.Run(options.ConfigDirectory),
                 "plugins" => PluginAndActionTests.Run(options.ConfigDirectory),
                 "catalog" => ShippedPluginTests.Run(options.ConfigDirectory),
+                "metrics" => MetricsTests.Run(),
+                "seams" => SeamTests.Run(options.ConfigDirectory),
                 "report" => Report(options),
                 _ => Unknown(command),
             };

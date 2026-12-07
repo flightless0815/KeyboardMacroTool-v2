@@ -180,8 +180,12 @@ public sealed class InputHost : IDisposable
         _hook = hook ?? new Win32HotkeyHook();
     }
 
-    /// <summary>按键事件回调：(虚拟键码, 是否按下) → 是否要求吞掉该键。在输入线程上同步调用，必须快。</summary>
-    public Func<int, bool, bool>? KeyEventHandler { get; set; }
+    /// <summary>
+    /// 按键事件回调：(虚拟键码, 是否按下, 分段时刻) → 是否要求吞掉该键。
+    /// 在输入线程上同步调用，必须快；<paramref name="segments"/> 用 <c>ref</c> 传，
+    /// 回调方（引擎）在同一帧里把判定/入队/回放的时刻填进去，不产生分配。
+    /// </summary>
+    public KeyEventCallback? KeyEventHandler { get; set; }
 
     /// <summary>钩子被（重新）安装时触发，参数是人类可读的原因。</summary>
     public event Action<string>? HookInstalled;
@@ -198,10 +202,10 @@ public sealed class InputHost : IDisposable
     public event Action<string>? SystemShutdownRequested;
 
     /// <summary>
-    /// 回调耗时超过阈值时触发（微秒）。非热路径：只在真的慢了才走一次，用于把"慢回调"变成
-    /// IPC 事件流里的一等事件（M2-IPC 的 <c>slow_callback</c>）。
+    /// 回调耗时超过阈值时触发（0.2.0 起带分段时刻与 GC 次数）。非热路径：只在真的慢了才走一次，
+    /// 用于把"慢回调"变成 IPC 事件流里的一等事件（M2-IPC 的 <c>slow_callback</c>）。
     /// </summary>
-    public event Action<double, int>? SlowCallback;
+    public event Action<SlowCallbackInfo>? SlowCallback;
 
     public bool IsHookInstalled => _hook.IsInstalled;
 
@@ -475,6 +479,10 @@ public sealed class InputHost : IDisposable
         long startTicks = _clock.RawTicks;
         bool swallow = false;
 
+        // A2：分段时刻。整个结构在栈上，通过 ref 传给引擎、随慢回调事件按值带走，不产生分配。
+        var segments = default(CallbackSegments);
+        segments.Entry = startTicks;
+
         try
         {
             int message = wParam.ToInt32();
@@ -494,6 +502,7 @@ public sealed class InputHost : IDisposable
                 if (!injected || _options.AcceptInjectedInput)
                 {
                     int virtualKey = HookKeyMapper.FromRaw((int)data.VkCode, data.ScanCode, data.Flags);
+                    segments.Mapped = _clock.RawTicks;
 
                     // 我们自己刚回放出去的事件（只有 --allow-injected 模式会走到这里）：不要当成真实输入。
                     if (injected && ConsumeReplayEcho(virtualKey, down)) return IntPtr.Zero;
@@ -508,7 +517,7 @@ public sealed class InputHost : IDisposable
 
                     if (down)
                     {
-                        bool requested = KeyEventHandler?.Invoke(virtualKey, true) ?? false;
+                        bool requested = KeyEventHandler?.Invoke(virtualKey, true, ref segments) ?? false;
                         if (requested && _options.AllowSwallow)
                         {
                             _swallowedDown.Add(virtualKey);
@@ -520,7 +529,7 @@ public sealed class InputHost : IDisposable
                     {
                         // 成对吞键：只有本工具吞过按下事件的键，才吞掉它的释放事件。
                         bool wasSwallowed = _swallowedDown.Remove(virtualKey);
-                        bool requested = KeyEventHandler?.Invoke(virtualKey, false) ?? false;
+                        bool requested = KeyEventHandler?.Invoke(virtualKey, false, ref segments) ?? false;
                         if (wasSwallowed || (requested && _options.AllowSwallow))
                         {
                             if (requested && _options.AllowSwallow) _counters.OnKeySwallowed();
@@ -551,7 +560,16 @@ public sealed class InputHost : IDisposable
 
                 // 通知订阅者（IPC 事件流）。这里已经不是热路径的常规分支：只在真慢了才走一次，
                 // 且订阅方只做入队，不做序列化与 IO。
-                try { SlowCallback?.Invoke(micros, _options.SlowCallbackMicros); } catch { /* 事件订阅者出错不能影响钩子 */ }
+                // A2：带上分段时刻与当时的 GC 次数 —— 没有它们，"426 ms 是哪一段"永远只能猜。
+                var info = new SlowCallbackInfo(
+                    micros,
+                    _options.SlowCallbackMicros,
+                    segments,
+                    GC.CollectionCount(0),
+                    GC.CollectionCount(1),
+                    GC.CollectionCount(2));
+
+                try { SlowCallback?.Invoke(info); } catch { /* 事件订阅者出错不能影响钩子 */ }
             }
         }
 

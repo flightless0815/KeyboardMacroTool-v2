@@ -1397,7 +1397,13 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     }
 
     /// <summary>钩子线程上的按键处理：只做判定与计数，不执行动作、不做 IO。</summary>
-    private bool OnKeyEvent(int virtualKey, bool isDown)
+    /// <param name="virtualKey">映射后的虚拟键码。</param>
+    /// <param name="isDown">按下还是抬起。</param>
+    /// <param name="segments">
+    /// A2 分段时刻：本方法在同一帧里填判定 / 入队 / 回放三段，慢回调时随事件落盘，
+    /// 这样"426 ms 是哪一段"才有答案。
+    /// </param>
+    private bool OnKeyEvent(int virtualKey, bool isDown, ref CallbackSegments segments)
     {
         // 录制优先于一切：录制期间不判定任何宏，所有按键都被吞掉。
         // 这一条是"能录出 win+Lshift+copilot+…"的前提 —— 不吞的话系统会先弹出 Copilot/搜索。
@@ -1423,11 +1429,12 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         AppSetRuntime? runtime = ActiveRuntime();
         if (runtime is null) return false;
 
-        if (isDown) return OnLeaderAwareKeyDown(runtime, virtualKey);
+        if (isDown) return OnLeaderAwareKeyDown(runtime, virtualKey, ref segments);
 
         // 顺序宏的结算：完成匹配但被扣住的那些，在修饰键放开 / 全部键放开时按**最长优先**命中。
         // 必须在这里做 —— 它等的就是"修饰键放开"这一刻。
         TriggerDecision settled = runtime.Engine.OnKeyUp(virtualKey);
+        segments.Judged = MonotonicClock.RawTicks;
         FlushAppSetSwitchLog();
 
         if (settled.Fired)
@@ -1441,7 +1448,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
                 : -1;
 
             if (_logTriggers) RecordTrigger(settledGlobal, virtualKey);
-            if (settledGlobal >= 0) _executor?.Enqueue(settledGlobal);
+            if (settledGlobal >= 0)
+            {
+                _executor?.Enqueue(settledGlobal);
+                segments.Enqueued = MonotonicClock.RawTicks;
+            }
 
             return true;   // 抬起也吞掉：按下时已经吞了，保持一致
         }
@@ -1454,6 +1465,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         {
             holdSwallowUp |= swallowUp;
             _executor?.EnqueueRelease(heldMacro);
+            segments.Enqueued = MonotonicClock.RawTicks;
         }
 
         // 延迟窗口内的释放事件同样扣住（回放计划会把已经松开的键补上 up）。
@@ -1461,7 +1473,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         {
             _leaderHold.OnKey(virtualKey, isDown: false, continuesSequence: true, MonotonicClock.NowMs,
                 out LeaderHoldEnd end, out LeaderReplayPlan? plan);
-            if (plan is not null) ReplayLeaderHold(plan);
+            if (plan is not null)
+            {
+                ReplayLeaderHold(plan);
+                segments.Replay = MonotonicClock.RawTicks;
+            }
             if (end == LeaderHoldEnd.Replayed) FlushAppSetSwitchLog();
             return true;
         }
@@ -1477,10 +1493,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     ///  · 这个键已经不可能是任何候选序列的后续 → 立刻回放（把扣住的按键还给系统）；
     ///  · 全部松开 / 超过时限 → 回放（所以"按一下 Copilot 再松开"仍然弹出 Copilot 原生功能）。
     /// </summary>
-    private bool OnLeaderAwareKeyDown(AppSetRuntime runtime, int virtualKey)
+    private bool OnLeaderAwareKeyDown(AppSetRuntime runtime, int virtualKey, ref CallbackSegments segments)
     {
         long now = MonotonicClock.NowMs;
         TriggerDecision decision = runtime.Engine.OnKeyDown(virtualKey, now);
+        segments.Judged = MonotonicClock.RawTicks;
         FlushAppSetSwitchLog();
 
         bool holdSwallow = false;
@@ -1490,7 +1507,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             holdSwallow = _leaderHold.OnKey(virtualKey, isDown: true, decision.LeaderSwallow, now,
                 out LeaderHoldEnd end, out LeaderReplayPlan? plan);
 
-            if (plan is not null) ReplayLeaderHold(plan);
+            if (plan is not null)
+            {
+                ReplayLeaderHold(plan);
+                segments.Replay = MonotonicClock.RawTicks;
+            }
             if (end == LeaderHoldEnd.Replayed) holdSwallow = false;   // 这个键放行给系统
         }
         else if (decision.LeaderSwallow && !KeyCatalog.IsPlainModifier(virtualKey) && _input?.AllowSwallow == true)
@@ -1546,7 +1567,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
                 bool holdWanted = global < _holdWanted.Length && _holdWanted[global];
                 bool began = holdWanted && _holds.TryBegin(global, TriggerKeysOf(global), swallowing);
 
-                if (!holdWanted || began) _executor?.Enqueue(global);
+                if (!holdWanted || began)
+                {
+                    _executor?.Enqueue(global);
+                    segments.Enqueued = MonotonicClock.RawTicks;
+                }
 
                 // 声明了按住、但没开吞键：改键不会按预期工作（系统会同时看到原键与映射键），
                 // 而这在用户那边只表现为"按了没用" —— 所以留一条明确的、只写一次的警告。
@@ -1807,7 +1832,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// 所以这里不能直接发布事件：发布要拼 JSON、解析 JsonDocument，全是分配 —— M1 那次 26 毫秒的回调尾巴
     /// 就是在回调里拼字符串造成的。慢回调本来就极罕见，丢给线程池，钩子线程只做一次入队。
     /// </summary>
-    private void OnSlowCallback(double micros, int thresholdMicros)
+    private void OnSlowCallback(SlowCallbackInfo info)
     {
         IpcPipeServer? ipc = _ipc;
         EngineLog? logger = _log;
@@ -1817,12 +1842,65 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         // 而低级钩子的容忍度只有几百毫秒，这种尾巴正是"钩子被静默摘除"的成因之一。
         ThreadPool.QueueUserWorkItem(_ =>
         {
-            logger?.Warn($"回调耗时偏高：{micros:F0} 微秒（阈值 {thresholdMicros} 微秒）");
+            // A2：把"整段慢"拆成四段落盘。没发生的那一段不出现在文案里，避免误导。
+            string breakdown = DescribeSegments(info.Segments);
+
+            logger?.Warn(
+                $"回调耗时偏高：{info.Micros:F0} 微秒（阈值 {info.ThresholdMicros} 微秒）" +
+                $"· 分段 {breakdown}" +
+                $"· GC Gen0/1/2 = {info.Gen0Collections}/{info.Gen1Collections}/{info.Gen2Collections}");
+
             ipc?.Publish(IpcEventKinds.SlowCallback,
-                $"{{\"micros\":{micros.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)}," +
-                $"\"thresholdMicros\":{thresholdMicros}}}");
+                $"{{\"micros\":{info.Micros.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)}," +
+                $"\"thresholdMicros\":{info.ThresholdMicros}," +
+                $"\"segments\":{DescribeSegmentsJson(info.Segments)}," +
+                $"\"gen0\":{info.Gen0Collections},\"gen1\":{info.Gen1Collections},\"gen2\":{info.Gen2Collections}}}");
         });
     }
+
+    /// <summary>把分段时刻换算成"各段多少微秒"的人类可读文案。</summary>
+    private static string DescribeSegments(CallbackSegments s)
+    {
+        if (s.Mapped == 0) return "（键码解码段未记录）";
+
+        var parts = new List<string>(4)
+        {
+            $"解码 {MonotonicClock.TicksToMicroseconds(s.Mapped - s.Entry):F0}",
+        };
+
+        if (s.HasJudged) parts.Add($"判定 {MonotonicClock.TicksToMicroseconds(s.Judged - s.Mapped):F0}");
+        if (s.HasEnqueued)
+        {
+            long from = s.HasJudged ? s.Judged : s.Mapped;
+            parts.Add($"入队 {MonotonicClock.TicksToMicroseconds(s.Enqueued - from):F0}");
+        }
+        if (s.HasReplay)
+        {
+            long from = s.HasEnqueued ? s.Enqueued : (s.HasJudged ? s.Judged : s.Mapped);
+            parts.Add($"回放 {MonotonicClock.TicksToMicroseconds(s.Replay - from):F0}");
+        }
+
+        return string.Join(" / ", parts) + " 微秒";
+    }
+
+    /// <summary>同一批分段数据的 JSON 形状（字段只增不改：0.1.5 的 micros/thresholdMicros 保持原样）。</summary>
+    private static string DescribeSegmentsJson(CallbackSegments s)
+    {
+        long decode = s.Mapped != 0 ? s.Mapped - s.Entry : 0;
+        long judge = s.HasJudged ? s.Judged - (s.Mapped != 0 ? s.Mapped : s.Judged) : 0;
+        long enqueueFrom = s.HasJudged ? s.Judged : s.Mapped;
+        long enqueue = s.HasEnqueued ? s.Enqueued - enqueueFrom : 0;
+        long replayFrom = s.HasEnqueued ? s.Enqueued : (s.HasJudged ? s.Judged : s.Mapped);
+        long replay = s.HasReplay ? s.Replay - replayFrom : 0;
+
+        return "{\"decodeMicros\":" + MicrosJson(decode) +
+               ",\"judgeMicros\":" + MicrosJson(judge) +
+               ",\"enqueueMicros\":" + MicrosJson(enqueue) +
+               ",\"replayMicros\":" + MicrosJson(replay) + "}";
+    }
+
+    private static string MicrosJson(long ticks) =>
+        MonotonicClock.TicksToMicroseconds(ticks).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
 
     public StatusSnapshot Snapshot()
     {
