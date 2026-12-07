@@ -40,6 +40,10 @@ internal static class PluginAndActionTests
         ok &= ExecutorReleasesHeldAction(root, pluginDll);
         ok &= NativeToggleAllFlipsEngineSwitch(root);
 
+        // 0.1.5.2：子进程启动管线（管道/STARTUPINFO/退出码/终止 + 拒绝启动的文案）。
+        // 放在这一段是因为它验的正是"宿主动作上下文"给出的那项能力。
+        ok &= ChildProcessTests.Run(root) == 0;
+
         Console.WriteLine(ok ? "PLUGINS: PASS" : "PLUGINS: FAIL");
         return ok ? 0 : 1;
     }
@@ -138,6 +142,8 @@ internal static class PluginAndActionTests
         public void KeyUp(string keyText) { }
         public bool IsTryRun => false;
         public void Launch(string path, string arguments) { }
+        public IChildProcessHandle StartChildProcess(ChildProcessSpec spec) =>
+            throw new NotSupportedException("这个替身不启动子进程（它只验证引擎原生动作的日志口径）");
         public void Log(string message) => Logs.Add(message);
         public string DataDirectory => "";
         public CancellationToken CancellationToken => CancellationToken.None;

@@ -433,3 +433,62 @@ harness 的 PLUGINS 段新增原生动作端到端（在目录里、不允许试
 不做 UIAccess（要代码签名 + 受信任安装位置）；**不做**提权时的插件加载限制（只写文档说明风险，
 使用者选择 ②C）；**不动**日志噪声（使用者选择 ④B）；不改 IPC 契约；配置格式只增 `open_app` 的
 一个可选布尔字段 `elevate`。
+
+---
+
+## 十四、0.1.5.2：提权引擎不再连坐子进程 + 托盘「重启」（2026-11-10）
+
+**起因**：使用者报告"一直在用 0.1.5，因为 0.1.5.1 会让打开的所有软件都以管理员身份运行，不可接受"，
+并要求"顺便在托盘右键菜单里加一个重启，因为有些时候吞键会失效、重新装载才能用"。
+
+### 14.1 先看事实（代码 + 真机）
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| 故障来自"曾经用 0.1.5.1 提权跑过" | 检查时运行中的引擎是 **0.1.5**（`TokenElevation = 0`）、无提权计划任务、安装目录只剩 0.1.5 | 使用者已删掉 0.1.5.1 回退；问题不是当前实例造成的 |
+| 连坐发生在哪两处 | `open_app` 走 `IActionContext.Launch`（`Process.Start` 继承令牌）；`powershell` 在插件内自己 `Process.Start` | 两处都继承引擎令牌 → 引擎提权后一律管理员 |
+| 引擎此前不知道自己提权 | `TokenElevation` 在 src 里查不到；`PipeAcl` 只用当前用户 SID | 必须先补"我是谁"的探测，才谈得上降权 |
+| 降权可行性 | 官方文档：`CreateProcessWithTokenW` 需要 SE_IMPERSONATE（管理员默认持有）、`STARTF_USESTDHANDLES` 句柄会原样传给子进程、`lpCommandLine` 上限 1024 字符 | 机制可行；第三句直接决定了 `powershell` 要改 `-File` |
+
+### 14.2 设计取舍（使用者逐条确认，已冻结在 grill 会话里）
+
+| 决策 | 选择 |
+|---|---|
+| 机制 | 引擎内镜像令牌（`TokenLinkedToken` + `CreateProcessWithTokenW`），不起额外进程、不动 IPC |
+| 默认语义 | 提权引擎下 `open_app` / `powershell` **默认降回普通权限**，只有显式 `elevate` 才提权 |
+| 失败策略 | 拿不到镜像令牌就**拒绝启动 + 明确报错**，绝不悄悄提权 |
+| `powershell` | 一起降权，另加「以管理员身份执行」字段 |
+| 吞键偶发失效 | **不做埋点**（使用者判断：极偶发，重启当备用即可，可能五六天才一次） |
+| 交付 | 升 0.1.5.2、提交 + 打包 + 打 tag，并加托盘「重启」 |
+
+### 14.3 改了什么
+
+| 项 | 提交 | 说明 |
+|---|---|---|
+| 子进程管线 | `1f0dd3a` | 契约 `StartChildProcess` + `ChildProcessSpec` / `IChildProcessHandle`（追加在接口末尾，`ActionContract.Version` 仍 1）；`EnginePrivilege`（TokenElevation + TokenLinkedToken）、`ChildProcessLauncher`（未提权走原 `Process.Start`；提权走 `CreateProcessWithTokenW`；`CreatePipe` + `STARTF_USESTDHANDLES` 抓输出）；启动日志 `ELEVATED` |
+| `open_app` 接线 | `b89c945` | `ChildProcessTarget` 分类（exe / shell）+ `LaunchShellStyle`（shell 类交 explorer 转交）+ 1223 文案补 0.1.5.2 语义 |
+| `powershell` | `5fad391` | 改走宿主启动（默认降权）+ `elevate` 字段 + 脚本改临时 `.ps1` + `-File` + 执行记录 `Privilege:` |
+| 托盘「重启」 | `38dc1d1` | `BuildRestartCommand`（不带 `-Verb RunAs`）、`TryRestart(..., elevated)`；两条重启共用参数收集 |
+| 文档与版本 | （本文档同批） | `ELEVATED-MODE.md` 重写（含第七节真机验收清单）、`CHANGELOG` / `ROADMAP` / `COMPLETION` / `PACKAGE-README` / `USAGE` / `README` |
+
+### 14.4 判据：自动化验到的 vs 只能真机验的
+
+自动化（六段全绿、0 警告）新增断言：
+
+- 命令行引号规则、`ChildProcessSpec` 默认值、拒绝文案必须给两条出路；
+- **真跑 `CreateProcessW`**（token 传 0，与降权路径共用同一份管道代码）：抓到 stdout、退出码 0 与 7、
+  `ping` 起来后能被终止；
+- 引擎未提权路径与 0.1.5.1 等价（同样抓得到 stdout，且如实报 `跟随引擎（引擎未提权）`）；
+- 目标分类逐条（exe / URL / `.lnk` / `.bat` / `.msi` / 文档 / 目录 / 空目标）；
+- `powershell`：`elevate` 默认 false、原样透传给宿主、用 `-File` 而不是 `-EncodedCommand`、日志有 `Privilege:`；
+- 普通重启命令带 `Wait-Process`、不带 `-Verb RunAs`、原参数不丢，且与提权重启**只差** `-Verb RunAs`。
+
+**只能真机验**（已写进 `ELEVATED-MODE.md` 第七节随包发出）：提权引擎下 `open_app` 打开的程序在任务管理器里
+**没有盾牌**、`powershell` 里 `IsInRole('Administrators')` 为 False、`app://` 一类目标经 explorer 转交后
+同样是普通权限。沙箱里的测试进程不可能是提权引擎，所以本文件**不声称验过**这几条。
+
+### 14.5 边界（本轮明确不做）
+
+不做吞键埋点（使用者选择"不用处理"）；不做每动作三态（跟随 / 普通 / 提权）；不改 IPC 契约（仍 4）；
+不动 `ActionContract.Version`；`status.json` 不加字段（提权/降权状态只写启动日志各一条）；
+不限制提权时的插件加载（继续只写文档）。

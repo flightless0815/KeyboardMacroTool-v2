@@ -53,7 +53,7 @@ New-Item -ItemType Directory -Force -Path $fixtureDir | Out-Null
 
 $soakConfig = Join-Path $PSScriptRoot 'soak-config.ps1'
 if ($IncludeRealConfig) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $soakConfig -Target $fixtureDir -NoLetterMacros -PrefixMacros $PrefixMacros | Out-Null
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $soakConfig -Target $fixtureDir -NoLetterMacros -PrefixMacros $PrefixMacros | Out-Null
 } else {
     # An empty base config in its own directory: soak-config.ps1 copies the source onto the target,
     # and copying a file onto itself fails.
@@ -63,7 +63,7 @@ if ($IncludeRealConfig) {
     $empty = [pscustomobject]@{ version = 2; generator = 'measure'; macros = @() }
     ($empty | ConvertTo-Json -Depth 6) | Set-Content (Join-Path $emptyDir 'engine.json') -Encoding UTF8
 
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $soakConfig -SourceDir $emptyDir -Target $fixtureDir -NoLetterMacros -PrefixMacros $PrefixMacros | Out-Null
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $soakConfig -SourceDir $emptyDir -Target $fixtureDir -NoLetterMacros -PrefixMacros $PrefixMacros | Out-Null
 }
 
 # add the chord we actually inject

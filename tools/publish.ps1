@@ -81,7 +81,7 @@ foreach ($project in $projects) {
 
 # Plugins go into their own subdirectory: that is the only place the engine looks for them.
 Write-Host "installing action plugins ($Configuration)..."
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'plugins.ps1') `
+& (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'plugins.ps1') `
     -Configuration $Configuration -OutDirectory (Join-Path $outputDirectory 'plugins') -Quiet
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

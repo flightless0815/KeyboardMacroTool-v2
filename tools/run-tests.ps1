@@ -40,8 +40,45 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # plain "run the tests" always exercises the real installed layout.
 Write-Host ""
 Write-Host "===== installing action plugins ====="
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'plugins.ps1') -Quiet
+# Absolute path on purpose: PATH is NOT guaranteed to contain the Windows PowerShell directory
+# (a restricted session did not have it, and every bare "powershell" child then failed to start
+# with CommandNotFoundException). 5.1 lives at this path on every supported Windows.
+& (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'plugins.ps1') -Quiet
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Verify the RESULT, not just the exit code. When the child process cannot even start (a host that
+# PATH does not resolve, a locked executable, ...) $LASTEXITCODE still holds the PREVIOUS command's
+# value, so the check above can pass while nothing was installed - and the run then fails much later
+# with a confusing "[FAIL] no action plugins" and no hint about the real cause.
+$pluginsDir = Join-Path $repoRoot 'src\Kmt.Engine\bin\Debug\net8.0-windows\plugins'
+$expectedPlugins = @('Kmt.Plugins.KeyMap', 'Kmt.Plugins.OpenApp', 'Kmt.Plugins.Shell',
+                     'Kmt.Plugins.Text', 'Kmt.Plugins.Web', 'Kmt.Plugins.WindowTopmost')
+
+# Two traps this loop avoids on purpose:
+#   1) "$name.dll" would be parsed as PROPERTY access on $name (the "dll" property of a string is
+#      empty), so Join-Path would return the directory itself and Test-Path would always say "found"
+#      - the guard would silently never fire. Use string concatenation instead.
+#   2) A pipeline form (Where-Object { -not (Test-Path ...) }) swallows items whose filter throws,
+#      which turns "everything is missing" into "nothing is missing". A foreach loop cannot do that.
+$missingPlugins = @()
+if (-not (Test-Path -LiteralPath $pluginsDir)) {
+    $missingPlugins = $expectedPlugins
+}
+else {
+    foreach ($pluginName in $expectedPlugins) {
+        if (-not (Test-Path -LiteralPath (Join-Path $pluginsDir ($pluginName + '.dll')))) {
+            $missingPlugins += $pluginName
+        }
+    }
+}
+if ($missingPlugins.Count -gt 0) {
+    Write-Host "[FAIL] the plugin install did not produce the expected DLLs in $pluginsDir" -ForegroundColor Red
+    Write-Host "       missing: $($missingPlugins -join ', ')" -ForegroundColor Red
+    Write-Host "       The child plugins.ps1 probably did not run at all. Run it directly to see why:"
+    Write-Host "           powershell -File tools\plugins.ps1"
+    exit 2
+}
+
 Write-Host "plugins installed: src\Kmt.Engine\bin\Debug\net8.0-windows\plugins"
 
 Write-Host ""
@@ -106,7 +143,7 @@ if ($Acceptance) {
     Write-Host ""
     # Run the acceptance suite as a child process so its exit code is unambiguous.
     # The watchdog phase is on by default there; -SkipWatchdog disables it.
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'acceptance.ps1') -Count $AcceptanceCount
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'acceptance.ps1') -Count $AcceptanceCount
     exit $LASTEXITCODE
 }
 

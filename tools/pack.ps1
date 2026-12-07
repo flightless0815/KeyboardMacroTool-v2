@@ -71,7 +71,9 @@ if (-not $SkipPublish) {
     if ($SelfContained) { $publishArgs += '-SelfContained' }
 
     Write-Host "===== publishing ($Configuration$(if ($SelfContained) { ', self-contained' })) ====="
-    & powershell @publishArgs
+    # Absolute path on purpose: PATH may not contain the Windows PowerShell directory (restricted
+    # sessions), and a bare "powershell" child then fails to start.
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') @publishArgs
     if ($LASTEXITCODE -ne 0) { Fail "publish failed with exit code $LASTEXITCODE" }
 }
 else {

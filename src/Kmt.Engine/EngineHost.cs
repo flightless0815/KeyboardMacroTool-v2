@@ -912,6 +912,18 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         _log = new EngineLog(LogDirectory, "engine", retainDays: 14, mirrorToConsole: _options.Verbose);
         _log.Event("ENGINE_START", $"实例 {_options.Profile} 启动，进程 {Environment.ProcessId}，配置目录 {_options.ConfigDirectory}");
 
+        // 0.1.5.2：把"这次引擎自己是提权的吗、子进程会拿到什么权限"在启动时写清楚。
+        // 0.1.5.1 没有这两行 —— 于是"引擎提权 → 它启动的一切都成了管理员"只能靠使用者自己发现。
+        if (Kmt.Infrastructure.Processes.EnginePrivilege.StartupLine() is { } privilegeLine)
+        {
+            _log.Event("ELEVATED", privilegeLine);
+        }
+
+        if (Kmt.Infrastructure.Processes.EnginePrivilege.StartupProblem() is { } privilegeProblem)
+        {
+            _log.Warn(privilegeProblem);
+        }
+
         _store = new ConfigStore(_options.ConfigDirectory);
         _logTriggers = _options.LogTriggers;
 

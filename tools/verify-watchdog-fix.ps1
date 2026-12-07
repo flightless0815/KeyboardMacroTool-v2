@@ -66,7 +66,16 @@ function Build-PreFixEngine {
     try {
         if (-not (Test-Path $workTree)) {
             Write-Host "building the pre-fix engine from $PreFixRev (git worktree)..."
-            git -C $repoRoot worktree add --detach $workTree $PreFixRev 2>&1 | ForEach-Object { "    $_" }
+            # Git may not be on PATH in a restricted session: resolve it explicitly instead of
+            # letting a bare "git" fail with CommandNotFoundException.
+            $git = @(
+                'C:\Program Files\Git\cmd\git.exe',
+                'C:\Program Files (x86)\Git\cmd\git.exe',
+                (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe')
+            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $git) { $git = 'git' }
+
+            & $git -C $repoRoot worktree add --detach $workTree $PreFixRev 2>&1 | ForEach-Object { "    $_" }
             if ($LASTEXITCODE -ne 0) { return $false }
         }
 

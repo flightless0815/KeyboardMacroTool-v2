@@ -57,6 +57,18 @@ public interface IActionContext
 
     /// <summary>超时或引擎停止时会取消；插件应当尽快返回。</summary>
     CancellationToken CancellationToken { get; }
+
+    /// <summary>
+    /// 启动一个子进程（0.1.5.2 加，**追加在接口末尾**：老插件照旧只调用前面那些成员）。
+    ///
+    /// 与 <see cref="Launch"/> 的分工：Launch 是"开个程序/文档/网址就走"（ShellExecute 语义、不关心结果）；
+    /// 这里要的是一个能等、能抓输出、能终止的句柄（例如 powershell 动作要把它写的输出落进执行记录）。
+    ///
+    /// **权限由宿主决定**：引擎已提权时，这个子进程默认被**降回普通权限**（镜像令牌）——
+    /// "因为引擎恰好提权了，所以它启动的一切也都是管理员"是不可接受的（0.1.5.1 的教训）。
+    /// 确实要管理员，就在 <see cref="ChildProcessSpec.Elevate"/> 里显式写。
+    /// </summary>
+    IChildProcessHandle StartChildProcess(ChildProcessSpec spec);
 }
 
 /// <summary>

@@ -76,6 +76,7 @@
 | 动作 id 不在目录里 → 不执行、记日志、参数**原样保留** | ✅ | `ActionExecutor.Execute`；`harness catalog` |
 | **M3b 三个动作**：`toggle_topmost`（前台窗口置顶 + 可配颜色边框，按窗口真实状态切换）、`powershell`（隐藏执行脚本，脚本/stdout/stderr/退出码或 timeout 写 `<配置目录>\powershell_last.log`）、`toggle_all`（全局「启用宏」开关，**引擎原生动作**：不发 DLL 但同样进目录） | ✅ | `Kmt.Plugins.WindowTopmost`、`Kmt.Plugins.Shell`、`Kmt.Engine/NativeActions.cs`；`harness catalog`（形状 + 真跑 + 自建窗口两向）与 `harness plugins`（原生动作端到端） |
 | **动作自带超时**（`IActionTimeoutBudget`）：慢动作按参数声明预算，宿主取 `max(全局, 声明)`；**这类超时不计入熔断**（日志与失败事件照发） | ✅ | `ActionExecutor.RunOnce`；ADR [0011](adr/0011-engine-native-actions.md)；`harness catalog` 两条断言 |
+| **提权引擎下子进程默认降权**（0.1.5.2）：`open_app` / `powershell` 启动的子进程在引擎提权时默认**降回普通权限**（镜像令牌 `CreateProcessWithTokenW`），要管理员必须在动作里勾「以管理员身份启动/执行」；shell 类目标（`app://`、`.lnk`、`.bat`、文档、目录）交 `explorer` 转交；拿不到镜像令牌就**拒绝启动并报错** | ✅ | `ChildProcessLauncher`、`EnginePrivilege`、`ChildProcessTarget`；`docs/ELEVATED-MODE.md`；`harness plugins`（命令行/分类/真跑管道）+ `harness catalog`（`elevate` 透传） |
 | 插件也能拿到**引擎实际在用的配置目录**（`IActionContext.DataDirectory`） | ✅ | `IPluginContract.cs`；`docs/PLUGIN-AUTHORING.md` |
 | 扩展材料随包发出：`plugins\README.md`（简版指引）、**`plugins\_template\`（未编译的插件工程模板，包内可直接 `dotnet build`）**、包根 `PLUGIN-AUTHORING.md`（完整指引） | ✅ | `packaging\`、`tools\pack.ps1`；`harness catalog` 断言每个插件恰好 1 个动作 |
 
@@ -127,7 +128,7 @@
 | 心跳日志（默认 300 秒一行）——长跑里区分"没人用"与"进程已死" | ✅ | 引擎日志 `[HEARTBEAT]` |
 | 会话记录 `soak-history.jsonl`：起止、时长、计数、结束原因；**未正常结束的会话下次启动按快照补记** | ✅ | `verify-session-record.ps1` |
 | 日志分级与保留天数、`--report` 摘要、`--verbose` 镜像到控制台 | ✅ | 引擎日志目录 |
-| 托盘：存活指示、状态摘要（含重装次数）、打开日志、重新加载配置、宏配置子菜单、退出；重装时可见提示 | ✅ | 托盘右键；`--no-tray` 关闭 |
+| 托盘：存活指示、状态摘要（含重装次数）、打开日志、重新加载配置、**重启**、以管理员身份重启、宏配置子菜单、退出；重装时可见提示 | ✅ | 托盘右键；`--no-tray` 关闭 |
 | 自启动：HKCU `Run` 指向**引擎**（界面不参与） | ✅ | `tools\autostart.ps1` |
 | `--simulate-hook-drop` / `--simulate-shutdown` / `--simulate-foreground` 三个验收注入点 | ✅ | `acceptance.ps1`、`harness watchdog` |
 

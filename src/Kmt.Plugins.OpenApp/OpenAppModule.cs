@@ -57,8 +57,9 @@ public sealed class OpenAppModule : IPluginModule
 
                 new ActionFieldDescriptor("elevate", "以管理员身份启动", ActionFieldType.Boolean,
                     DefaultValue: ActionJson.Of(false), Group: "目标",
-                    Hint: "勾上：用管理员身份启动（会弹 UAC）。启动「要求管理员权限」的程序时必须勾它，" +
-                          "或者改用提权后的引擎（托盘菜单「以管理员身份重启」）—— 那样连 UAC 都不用弹。"),
+                    Hint: "「要求管理员权限」的程序（manifest 里写 requireAdministrator 的）必须勾它。" +
+                          "不勾则跟随引擎：引擎是普通权限就是普通权限；引擎是提权运行的，从 0.1.5.2 起" +
+                          "会被**降回普通权限**（不再连坐）。引擎已提权时勾它不弹 UAC，否则走 runas 弹一次 UAC。"),
             });
 
         /// <summary>本次执行允许用多久（宿主取 max(全局超时, 这个值)；由动作声明的超时不计入熔断）。</summary>

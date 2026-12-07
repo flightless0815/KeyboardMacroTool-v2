@@ -7,7 +7,7 @@
     各 csproj 自行声明；Kmt.Core 与 Kmt.Contracts 必须保持零 UI、零 Win32 依赖。
   -->
   <PropertyGroup>
-    <Version>0.1.5.1</Version>
+    <Version>0.1.5.2</Version>
     <Product>KeyboardMacroTool</Product>
     <Company>Local Tool</Company>
     <Authors>KeyboardMacroTool Dev</Authors>

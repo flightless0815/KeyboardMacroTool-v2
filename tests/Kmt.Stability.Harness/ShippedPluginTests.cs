@@ -5,6 +5,7 @@ using System.Windows.Forms;
 using Kmt.Contracts.Actions;
 using Kmt.Infrastructure.Actions;
 using Kmt.Infrastructure.Plugins;
+using Kmt.Infrastructure.Processes;
 using Kmt.Plugins.WindowTopmost;
 
 namespace Kmt.Stability.Harness;
@@ -1015,6 +1016,14 @@ internal static class ShippedPluginTests
         ok &= Check(timeoutField is { Min: 1000, Max: 600000 },
             $"timeoutMs 必须有范围限制（实际 {timeoutField?.Min}–{timeoutField?.Max}）");
 
+        // 0.1.5.2：提权引擎下脚本默认降权，要管理员必须显式勾 —— 字段是布尔且默认 false
+        ActionFieldDescriptor? elevateField = descriptor.Fields.FirstOrDefault(f => f.Key == "elevate");
+        ok &= Check(elevateField is { Type: ActionFieldType.Boolean }, "powershell 要有「以管理员身份执行」字段");
+        ok &= Check(elevateField?.DefaultValue?.ToString()?.Contains("false", StringComparison.OrdinalIgnoreCase) == true,
+            $"elevate 必须默认 false（宁可普通，不可悄悄提权），实际 {elevateField?.DefaultValue}");
+        ok &= Check(!new ActionParameters().GetBool("elevate"),
+            "参数里没有 elevate 时读出来必须是 false（老配置升级上来也不会突然要求管理员）");
+
         var empty = new ActionParameters();
         empty.Set("script", "");
         ok &= Check(!Validate(catalog, "powershell", empty).Ok, "脚本为空必须校验不通过");
@@ -1032,6 +1041,50 @@ internal static class ShippedPluginTests
 
         ok &= ShellPluginRunsAndWritesLog(catalog, root);
         ok &= ShellPluginDeclaredBudget(catalog, root);
+        ok &= ShellPluginPassesElevateThrough(catalog, root);
+
+        return ok;
+    }
+
+    /// <summary>
+    /// 0.1.5.2：elevate 要**原样**传给宿主的子进程请求（真正的权限由宿主决定），
+    /// 而执行记录里必须写明"这次是什么权限" —— 那是排查"为什么行为和以前不一样"的第一条线索。
+    /// 这一段用替身，不真的起进程（所以也不会弹 UAC）。
+    /// </summary>
+    private static bool ShellPluginPassesElevateThrough(ActionCatalog catalog, string root)
+    {
+        string dataDir = FreshDirectory(root, "shell-elevate");
+        var context = new RecordingContext { DataDirectory = dataDir, FakeChildProcesses = true };
+
+        var plain = new ActionParameters();
+        plain.Set("script", "Write-Output 'x'");
+        Execute(catalog, "powershell", plain, context);
+
+        bool ok = Check(context.ChildProcesses.Count == 1,
+            $"应当向宿主请求一次子进程（实际 {context.ChildProcesses.Count}）");
+
+        if (context.ChildProcesses.Count > 0)
+        {
+            ChildProcessSpec spec = context.ChildProcesses[0];
+            ok &= Check(!spec.Elevate, "没勾选时交给宿主的请求必须是「不要求管理员」（提权引擎下会被降权）");
+            ok &= Check(spec.RedirectStandardOutput && spec.RedirectStandardError, "仍然要抓 stdout/stderr");
+            ok &= Check(spec.FileName.EndsWith("powershell.exe", StringComparison.OrdinalIgnoreCase),
+                "启动的仍然是 powershell.exe");
+            ok &= Check(spec.Arguments.Contains("-File", StringComparison.Ordinal),
+                "用 -File 而不是 -EncodedCommand（降权启动的命令行上限是 1024 字符）");
+        }
+
+        var elevated = new ActionParameters();
+        elevated.Set("script", "Write-Output 'x'");
+        elevated.Set("elevate", true);
+        Execute(catalog, "powershell", elevated, context);
+
+        ok &= Check(context.ChildProcesses.Count == 2 && context.ChildProcesses[1].Elevate,
+            "勾选「以管理员身份执行」后，请求里的 Elevate 必须是 true");
+
+        string logPath = Path.Combine(dataDir, "powershell_last.log");
+        ok &= Check(File.Exists(logPath) && File.ReadAllText(logPath).Contains("Privilege:", StringComparison.Ordinal),
+            "执行记录里要有 Privilege 一行（这次到底以什么身份跑的）");
 
         return ok;
     }
@@ -1308,6 +1361,44 @@ internal static class ShippedPluginTests
         public void KeyUp(string keyText) => Calls.Add("up:" + keyText);
 
         public void Launch(string path, string arguments) => Calls.Add($"launch:{path}|{arguments}");
+
+        /// <summary>
+        /// 子进程：默认**真的启动**（powershell 的用例要靠它真跑一次脚本、真抓到 stdout）。
+        /// 只验证参数透传、不想真的起进程的用例把 <see cref="FakeChildProcesses"/> 打开即可。
+        /// </summary>
+        public IChildProcessHandle StartChildProcess(ChildProcessSpec spec)
+        {
+            ChildProcesses.Add(spec);
+            return FakeChildProcesses ? new FakeChildProcessHandle(spec) : ChildProcessLauncher.Start(spec);
+        }
+
+        public List<ChildProcessSpec> ChildProcesses { get; } = new();
+
+        public bool FakeChildProcesses { get; set; }
+
+        /// <summary>不启动任何东西的替身：只为断言"传给宿主的参数是什么"。</summary>
+        private sealed class FakeChildProcessHandle : IChildProcessHandle
+        {
+            private readonly bool _redirectOut;
+            private readonly bool _redirectError;
+
+            public FakeChildProcessHandle(ChildProcessSpec spec)
+            {
+                _redirectOut = spec.RedirectStandardOutput;
+                _redirectError = spec.RedirectStandardError;
+            }
+
+            public int ProcessId => 0;
+            public TextReader? StandardOutput => _redirectOut ? new StringReader("") : null;
+            public TextReader? StandardError => _redirectError ? new StringReader("") : null;
+            public bool HasExited => true;
+            public int ExitCode => 0;
+            public bool WaitForExit() => true;
+            public bool WaitForExit(int milliseconds) => true;
+            public void Kill() { }
+            public string Privilege => "替身（未启动）";
+            public void Dispose() { }
+        }
 
         public void Log(string message) => Logs.Add(message);
 

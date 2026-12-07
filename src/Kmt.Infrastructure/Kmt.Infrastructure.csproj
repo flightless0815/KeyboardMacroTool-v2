@@ -20,6 +20,9 @@
     <!-- 自测要直接验"输入桌面探测"这一层（它没法在 Core 里单测：要真的问一次 Windows）：
          P/Invoke 写错时必须在自测里立刻暴露，而不是等某次存活判定给出错误结论。 -->
     <InternalsVisibleTo Include="Kmt.Stability.Harness" />
+    <!-- 引擎要在启动日志里写清"这次自己是提权的吗、子进程会拿到什么权限"（0.1.5.2），
+         那两句话来自 Processes.EnginePrivilege —— 它不该因为一句日志就变成公开 API。 -->
+    <InternalsVisibleTo Include="Kmt.Engine" />
   </ItemGroup>
 
 </Project>

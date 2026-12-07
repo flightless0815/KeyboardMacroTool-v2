@@ -227,6 +227,19 @@ internal static class WriteEngineSelfTest
             ok &= Check(restartCommand.Contains("-Verb RunAs"), "重启助手要以管理员身份启动");
             ok &= Check(restartCommand.Contains("--allow-swallow") && restartCommand.Contains("my profile"),
                 "原参数（含吞键与实例名）要原样带过去");
+
+            // 0.1.5.2 的普通「重启」：与提权重启只差一个 -Verb RunAs（其余必须完全一致，
+            // 否则"重启后变成另一个实例"或"吞键设置丢了"这种问题只会在某一条路上出现）。
+            // 托盘菜单项本身要靠人工看一眼（它需要一个真的消息循环），这里钉住的是它执行的命令。
+            string plainRestart = Kmt.Engine.ElevatedRestart.BuildRestartCommand("C:\\t\\Kmt.Engine.exe",
+                new[] { "--allow-swallow", "--profile", "my profile" }, 4321);
+            ok &= Check(plainRestart.Contains("Wait-Process -Id 4321"),
+                "普通重启也要先等旧进程退出（单实例互斥量）");
+            ok &= Check(!plainRestart.Contains("-Verb RunAs"), "普通重启**不能**带 -Verb RunAs（那会弹 UAC）");
+            ok &= Check(plainRestart.Contains("--allow-swallow") && plainRestart.Contains("my profile"),
+                "普通重启也要原样带回原参数（吞键/实例名/配置目录）");
+            ok &= Check(plainRestart == restartCommand.Replace(" -Verb RunAs", ""),
+                "两条重启命令必须只差 -Verb RunAs（否则其中一条会悄悄少带东西）");
         }
         finally
         {

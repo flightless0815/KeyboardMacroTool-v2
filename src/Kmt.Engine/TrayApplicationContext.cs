@@ -59,6 +59,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_macrosActiveItem);
         menu.Items.Add("打开日志目录", null, (_, _) => OpenLogDirectory());
         menu.Items.Add("重新加载配置", null, (_, _) => ReloadConfig());
+        menu.Items.Add("重启", null, (_, _) => Restart());
         menu.Items.Add("以管理员身份重启（会弹 UAC）", null, (_, _) => RestartElevated());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出引擎", null, (_, _) => ExitEngine());
@@ -361,25 +362,57 @@ internal sealed class TrayApplicationContext : ApplicationContext
     }
 
     /// <summary>
+    /// 「重启」（0.1.5.2）：给"吞键偶尔失效、重新装载才好"这类极偶发情况准备的备用开关。
+    ///
+    /// 不弹确认框、不弹 UAC —— 它就是在"宏忽然不吞键了"的时候点一下的东西，
+    /// 让使用者先走一道确认对话框等于把这个开关变成负担。
+    /// 重启后仍是**当前权限**、原参数（profile / config-dir / allow-swallow 都不会丢）。
+    /// </summary>
+    private void Restart()
+    {
+        if (!TryCollectRestartTarget(out string exe, out string[] arguments)) return;
+
+        if (!ElevatedRestart.TryRestart(exe, arguments, Environment.ProcessId, elevated: false, out string error))
+        {
+            Notify("无法重启", error, ToolTipIcon.Error);
+            return;
+        }
+
+        ExitEngine();
+    }
+
+    /// <summary>
+    /// 拿"重启要用的 exe 与参数"：两条重启入口共用（少一处就可能有一处忘了带参数）。
+    /// </summary>
+    private bool TryCollectRestartTarget(out string exe, out string[] arguments)
+    {
+        exe = Environment.ProcessPath ?? "";
+        arguments = Array.Empty<string>();
+
+        if (exe.Length == 0)
+        {
+            Notify("无法重启", "拿不到引擎可执行文件路径", ToolTipIcon.Error);
+            return false;
+        }
+
+        string[] current = Environment.GetCommandLineArgs();
+        arguments = current.Length > 1 ? current[1..] : Array.Empty<string>();
+        return true;
+    }
+
+    /// <summary>
     /// 「以管理员身份重启」（0.1.5.1）：先确认 —— 取消 UAC 的结果是"没有引擎在跑"；
     /// 确认后由 helper 等本进程退出，再以管理员身份启动同一个 exe（原参数原样带过去）。
     /// 提权能解决"启动需提权的程序"与"对提权窗口注入/吞键"，但**解决不了 UAC 安全桌面期间的输入**。
     /// </summary>
     private void RestartElevated()
     {
-        string exe = Environment.ProcessPath ?? "";
-        if (exe.Length == 0)
-        {
-            Notify("无法以管理员身份重启", "拿不到引擎可执行文件路径", ToolTipIcon.Error);
-            return;
-        }
-
-        string[] current = Environment.GetCommandLineArgs();
-        string[] arguments = current.Length > 1 ? current[1..] : Array.Empty<string>();
+        if (!TryCollectRestartTarget(out string exe, out string[] arguments)) return;
 
         DialogResult answer = MessageBox.Show(
             "将以管理员身份重启引擎（会弹一次 UAC）。\n\n" +
             "· 提权后 plugins\\ 里的插件也以管理员身份运行（见 docs\\ELEVATED-MODE.md）\n" +
+            "· 从 0.1.5.2 起，提权引擎启动的程序默认仍降回普通权限（要管理员在动作里勾选）\n" +
             "· UAC 安全桌面（凭据提示）期间的按键仍然看不到 —— 提权也解决不了这一条\n" +
             "· 如果取消 UAC，引擎会保持已退出状态（需要手动再启动一次）\n\n" +
             "继续吗？",
