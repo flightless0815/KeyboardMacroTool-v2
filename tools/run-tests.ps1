@@ -118,6 +118,14 @@ Write-Host '===== input seam + callback segments self-test (0.2.0 layer 0/1) ===
 & $harnessExe seams --config-dir (Join-Path $repoRoot '.tooling')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+Write-Host ''
+Write-Host '===== session accounting self-test (0.2.0 layer 2 / A1) ====='
+# 0.1.5 double-booked 6 sessions (+82.1 h) because Stop() recorded after teardown and the status
+# timer wrote the marker back. This segment pins down: one record per run, marker removed, and
+# abandon-recovery still works while duplicate recovery is suppressed.
+& $harnessExe history --config-dir (Join-Path $repoRoot '.tooling')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 if ($Acceptance) {
     Write-Host ""
     # Run the acceptance suite as a child process so its exit code is unambiguous.

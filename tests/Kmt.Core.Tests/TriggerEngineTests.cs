@@ -350,6 +350,31 @@ internal static class TriggerEngineTests
             Assert.False(engine.OnKeyDown(KeyA, 2).Fired, "进度被清空后不会误触发");
         });
 
+        yield return new TestCase("状态恢复：清空后被抹掉的键抬起不算 up-without-down（S6，Alt+Tab 形状）", () =>
+        {
+            var engine = EngineWith(Macro("ctrl+m+a", TriggerMode.Sequence));
+            int ups = 0;
+            engine.KeyUpWithoutDown += _ => ups++;
+
+            engine.OnKeyDown(KeyCatalog.VkLControl, 0);
+            engine.OnKeyDown(KeyM, 1);
+
+            // 前台变化 → 切套 → 清空（含仍按着的 Ctrl）。之后 Ctrl/M 的抬起照常到达。
+            engine.ResetInputState();
+            engine.OnKeyUp(KeyCatalog.VkLControl);
+            engine.OnKeyUp(KeyM);
+
+            Assert.Equal(0, ups, "被我们自己抹掉的按下，其抬起是合法收尾，不该计入 up-without-down");
+
+            // 影子只兜一轮：同一个键再抬一次就没有依据了，仍应计数。
+            engine.OnKeyUp(KeyCatalog.VkLControl);
+            Assert.Equal(1, ups, "影子用掉之后，真正的 up-without-down 仍要计数");
+
+            // 完全没按下过的键也不受影响。
+            engine.OnKeyUp(KeyX);
+            Assert.Equal(2, ups, "无关按键的抬起照旧计数");
+        });
+
         yield return new TestCase("状态恢复：重新加载配置会清空进度", () =>
         {
             var macro = Macro("ctrl+m+a", TriggerMode.Sequence);

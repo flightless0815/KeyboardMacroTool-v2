@@ -38,7 +38,8 @@ public sealed class RuntimeCounters
     private long _pluginLoadFailures;
     private long _maxCallbackMicros;
     private long _slowCallbacks;
-    private long _stateResets;
+    private long _stateResetsByInvalidation;
+    private long _stateResetsByAppSetSwitch;
     private long _inputThreadFaults;
     private long _matchRejections;
     private long _keyUpsWithoutDown;
@@ -75,7 +76,13 @@ public sealed class RuntimeCounters
     public long ConfigReloads => Interlocked.Read(ref _configReloads);
     public long PluginLoadFailures => Interlocked.Read(ref _pluginLoadFailures);
     public long SlowCallbacks => Interlocked.Read(ref _slowCallbacks);
-    public long StateResets => Interlocked.Read(ref _stateResets);
+    public long StateResets => StateResetsByInvalidation + StateResetsByAppSetSwitch;
+
+    /// <summary>因"输入状态不可信"（钩子重装 / 桌面回来 / 睡眠恢复）清空的次数 —— 这才是异常信号。</summary>
+    public long StateResetsByInvalidation => Interlocked.Read(ref _stateResetsByInvalidation);
+
+    /// <summary>因切换应用套清空上一个套按下集合的次数 —— 正常现象。</summary>
+    public long StateResetsByAppSetSwitch => Interlocked.Read(ref _stateResetsByAppSetSwitch);
     public long InputThreadFaults => Interlocked.Read(ref _inputThreadFaults);
     public long MatchRejections => Interlocked.Read(ref _matchRejections);
     public long KeyUpsWithoutDown => Interlocked.Read(ref _keyUpsWithoutDown);
@@ -194,7 +201,15 @@ public sealed class RuntimeCounters
 
     public void OnPluginLoadFailure() => Interlocked.Increment(ref _pluginLoadFailures);
 
-    public void OnStateReset() => Interlocked.Increment(ref _stateResets);
+    /// <summary>
+    /// 输入状态被清空（0.2.0 S6 拆分）。两种来源的语义完全不同，混在一个计数里会让判据失效：
+    /// 切套是**正常**的（每次前台变化都可能发生，Alt+Tab 一次就有），
+    /// 而"钩子重装 / 桌面回来"才是异常信号。旧字段 <see cref="StateResets"/> 仍等于两者之和。
+    /// </summary>
+    public void OnStateResetByInvalidation() => Interlocked.Increment(ref _stateResetsByInvalidation);
+
+    /// <summary>切换应用套导致清空上一个套的按下集合（正常现象，不是异常）。</summary>
+    public void OnStateResetByAppSetSwitch() => Interlocked.Increment(ref _stateResetsByAppSetSwitch);
 
     public void OnInputThreadFault() => Interlocked.Increment(ref _inputThreadFaults);
 
@@ -229,7 +244,8 @@ public sealed class RuntimeCounters
         lastHookEventMs < 0 ? -1 : nowMs - lastHookEventMs,
         lastRawInputMs < 0 ? -1 : nowMs - lastRawInputMs,
         CallbackBuckets(),
-        LivenessBriefIgnored, LivenessSessionIgnored, InputDesktopAway, InputDesktopReturns, HookPlannedReinstalls);
+        LivenessBriefIgnored, LivenessSessionIgnored, InputDesktopAway, InputDesktopReturns, HookPlannedReinstalls,
+        StateResetsByInvalidation, StateResetsByAppSetSwitch);
 }
 
 /// <summary>某一时刻的计数快照，用于 write 状态文件与 report 输出。</summary>
@@ -259,4 +275,6 @@ public readonly record struct CounterSnapshot(
     long LivenessSessionIgnored = 0,
     long InputDesktopAway = 0,
     long InputDesktopReturns = 0,
-    long HookPlannedReinstalls = 0);
+    long HookPlannedReinstalls = 0,
+    long StateResetsByInvalidation = 0,
+    long StateResetsByAppSetSwitch = 0);

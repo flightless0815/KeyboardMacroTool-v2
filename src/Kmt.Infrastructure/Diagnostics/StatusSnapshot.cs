@@ -61,6 +61,15 @@ public sealed class StatusSnapshot
     [JsonPropertyName("callbackBuckets")] public long[] CallbackBuckets { get; set; } = Array.Empty<long>();
     [JsonPropertyName("slowCallbacks")] public long SlowCallbacks { get; set; }
     [JsonPropertyName("stateResets")] public long StateResets { get; set; }
+
+    /// <summary>
+    /// 0.2.0（S6）：`stateResets` 的拆分。旧字段继续等于两者之和，判读口径从此可以分开：
+    /// "切套"是正常现象（Alt+Tab 一次就可能发生），"输入状态失效"才是异常信号。
+    /// </summary>
+    [JsonPropertyName("stateResetsByInvalidation")] public long StateResetsByInvalidation { get; set; }
+
+    /// <summary>切换应用套导致的按下集合清空次数（正常现象）。</summary>
+    [JsonPropertyName("stateResetsByAppSetSwitch")] public long StateResetsByAppSetSwitch { get; set; }
     [JsonPropertyName("inputThreadFaults")] public long InputThreadFaults { get; set; }
     [JsonPropertyName("matchRejections")] public long MatchRejections { get; set; }
     [JsonPropertyName("keyUpsWithoutDown")] public long KeyUpsWithoutDown { get; set; }
@@ -185,6 +194,8 @@ public sealed class StatusSnapshot
             CallbackBuckets = counters.CallbackBuckets,
             SlowCallbacks = counters.SlowCallbacks,
             StateResets = counters.StateResets,
+            StateResetsByInvalidation = counters.StateResetsByInvalidation,
+            StateResetsByAppSetSwitch = counters.StateResetsByAppSetSwitch,
             InputThreadFaults = counters.InputThreadFaults,
             MatchRejections = counters.MatchRejections,
             KeyUpsWithoutDown = counters.KeyUpsWithoutDown,
@@ -273,7 +284,7 @@ public sealed class StatusSnapshot
         builder.AppendLine($"回调 p50 上界   : {FormatPercentile(0.50)}");
         builder.AppendLine($"回调 p99 上界   : {FormatPercentile(0.99)}");
         builder.AppendLine($"慢回调次数      : {SlowCallbacks}");
-        builder.AppendLine($"输入状态重置    : {StateResets}");
+        builder.AppendLine($"输入状态重置    : {StateResets}（切套 {StateResetsByAppSetSwitch} / 钩子重装等 {StateResetsByInvalidation}）");
         builder.AppendLine($"输入线程故障    : {InputThreadFaults}");
         builder.AppendLine($"判定被集合污染： {MatchRejections}（触发键已按下，但按下集合里混入了额外按键）");
         builder.AppendLine($"无对应按下的释放:{KeyUpsWithoutDown}（事件流失去同步的信号，应保持 0）");

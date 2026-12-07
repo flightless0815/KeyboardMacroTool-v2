@@ -126,6 +126,14 @@ public static class SessionHistoryStore
         if (previous is null || previous.UptimeSeconds <= 0) return;
         if (IsProcessAlive(previous.ProcessId)) return;
 
+        // 0.2.0（A1）：按 startedAt 去重。0.1.5 里 Stop() 的记账排在所有技术清理之后，而且
+        // 状态定时器会在 ClearRunning 之后把标记写回来 —— 于是同一场会被记两遍（实测 6 场、
+        // 重复计入 164.2 小时）。这里兜住"记录已写过、标记却还在"的那一半。
+        if (HasRecordStartedAt(directory, profile, previous.StartedAt))
+        {
+            return;
+        }
+
         var record = new SessionRecord(
             previous.Profile,
             previous.StartedAt,
@@ -158,6 +166,18 @@ public static class SessionHistoryStore
         {
             // 删不掉不影响退出
         }
+    }
+
+    /// <summary>历史里是否已经有 <paramref name="startedAt"/> 这一场的记录（0.2.0 A1 的去重依据）。</summary>
+    private static bool HasRecordStartedAt(string directory, string profile, DateTimeOffset startedAt)
+    {
+        foreach (SessionRecord record in Read(directory, profile))
+        {
+            // DateTimeOffset 的 == 比较的是瞬时点，正好就是我们要的"同一场"。
+            if (record.StartedAt == startedAt) return true;
+        }
+
+        return false;
     }
 
     private static RunningSession? TryReadRunning(string directory, string profile)

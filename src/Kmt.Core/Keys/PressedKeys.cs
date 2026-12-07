@@ -135,6 +135,18 @@ public sealed class PressedKeys
         Count = 0;
     }
 
+    /// <summary>
+    /// 把本集合整体复制到另一个集合（覆盖目标）。常数时间、不分配 —— 用于 S6 的"影子集合"：
+    /// 清空按下集合之前先照一张相，这样之后到达的抬起事件仍能被认出来。
+    /// </summary>
+    public void CopyTo(PressedKeys target)
+    {
+        if (target is null || ReferenceEquals(target, this)) return;
+
+        for (int word = 0; word < WordCount; word++) target._bits[word] = _bits[word];
+        target.Count = Count;
+    }
+
     /// <summary>把按下集合格式化为文本。仅用于诊断路径（会分配内存），不要在热路径调用。</summary>
     public string Format()
     {

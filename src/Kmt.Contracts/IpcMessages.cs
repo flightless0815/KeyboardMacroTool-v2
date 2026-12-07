@@ -66,7 +66,11 @@ public sealed record IpcCounters(
     [property: JsonPropertyName("maxCallbackMicros")] double MaxCallbackMicros,
     [property: JsonPropertyName("stateResets")] long StateResets,
     [property: JsonPropertyName("livenessRacesIgnored")] long LivenessRacesIgnored,
-    [property: JsonPropertyName("configReloads")] long ConfigReloads);
+    [property: JsonPropertyName("configReloads")] long ConfigReloads,
+    // 0.2.0（S6）：stateResets 的拆分。旧字段继续有效（= 两者之和），这三个一起发，
+    // 客户端不看新字段也不会错，只是无法区分"切套"与"钩子重装"。
+    [property: JsonPropertyName("stateResetsByInvalidation")] long StateResetsByInvalidation = 0,
+    [property: JsonPropertyName("stateResetsByAppSetSwitch")] long StateResetsByAppSetSwitch = 0);
 
 /// <summary>
 /// 全量状态。<c>Macros</c> 直接给完整的 v3 配置文档（引擎是唯一真源），界面拿这一份就能渲染两层结构。

@@ -134,6 +134,12 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     private string _statusPath = "";
     private int _stopped;
 
+    /// <summary>
+    /// 已进入停止流程（0.2.0 A1）。一旦置位，状态写入就不再刷新会话标记 ——
+    /// 否则一个"正在飞"的状态回调会在清理之后把标记写回来，下次启动按"未正常结束"再记一遍。
+    /// </summary>
+    private volatile bool _stopping;
+
     /// <summary>诊断日志预算：这两类事件在压测下可能很多，只记录前若干条，计数仍然完整。</summary>
     private int _matchRejectLogBudget = 20;
     private int _keyUpWithoutDownLogBudget = 20;
@@ -230,7 +236,9 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             status.MaxCallbackMicros,
             status.StateResets,
             status.LivenessRacesIgnored,
-            status.ConfigReloads);
+            status.ConfigReloads,
+            status.StateResetsByInvalidation,
+            status.StateResetsByAppSetSwitch);
 
         string[] lastErrors;
         lock (_recentErrors) lastErrors = _recentErrors.ToArray();
@@ -1326,7 +1334,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         if (_appSets.TryGetValue(_runtimeAppSetId, out AppSetRuntime? previous))
         {
             previous.Engine.ResetInputState();
-            _counters.OnStateReset();
+            _counters.OnStateResetByAppSetSwitch();   // S6：切套是正常现象，单独计数
         }
 
         _appSetSwitchFromId = _runtimeAppSetId;
@@ -1809,20 +1817,26 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         // 不在这里同步做（本方法可能是钩子线程调用的，而收尾要执行插件代码）→ 交给线程池。
         if (_holds.Count > 0) ThreadPool.QueueUserWorkItem(_ => ReleaseHeldTriggers("输入状态失效"));
 
-        _counters.OnStateReset();
+        _counters.OnStateResetByInvalidation();   // S6：这条才是异常信号（钩子重装 / 桌面回来）
         _log?.Event("STATE_RESET", "输入状态已清空：" + reason);
     }
 
-    private void OnHookInstalled(string reason)
+    private void OnHookInstalled(string reason, HookInstallReason kind)
     {
-        if (reason == "启动") return;
+        // S1（0.2.0）：只有"被系统摘除后自愈"才算恢复。
+        // 0.1.5 这里是 `if (reason == "启动") return;` —— 计划内重装（桌面回来、系统恢复、
+        // 手动请求、首装重试）全都被写成 HOOK_RECOVERED、发 IPC、还弹一次托盘气泡，
+        // 实测 150 场里约 300 次误报（约每 3.6 小时一次"钩子又被摘了"）。
+        if (kind != HookInstallReason.WatchedDrop) return;
 
         _log?.Event("HOOK_RECOVERED", "钩子已重新安装：" + reason);
         HookReinstalled?.Invoke(reason);
 
         // 把"钩子被摘除又救回来"变成 IPC 事件流里的一等事件（界面据此提示）。
+        // reason 字段保留（契约只增不改），新增 kind 便于客户端区分来源。
         _ipc?.Publish(IpcEventKinds.HookReinstalled,
             $"{{\"reason\":{JsonSerializer.Serialize(reason)}," +
+            $"\"kind\":\"watchedDrop\"," +
             $"\"installs\":{_counters.HookInstalls},\"reinstalls\":{_counters.HookReinstalls}}}");
     }
 
@@ -2019,8 +2033,12 @@ public sealed class EngineHost : IDisposable, IIpcEngine
                 snapshot.Save(_statusPath);
 
                 // 顺手把进度刷进会话标记：被强杀（断电、任务管理器）时，它是唯一能说明"跑到哪儿了"的线索。
-                SessionHistoryStore.UpdateRunning(
-                    _options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt, snapshot);
+                // A1：停止流程一旦开始就**不再刷新** —— 否则 ClearRunning 之后又被写回来。
+                if (!_stopping)
+                {
+                    SessionHistoryStore.UpdateRunning(
+                        _options.ConfigDirectory, _options.Profile, Environment.ProcessId, _startedAt, snapshot);
+                }
 
                 StatusWritten?.Invoke(snapshot);
             }
@@ -2075,6 +2093,14 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     {
         if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
 
+        // A1（0.2.0）：先把这一场落账，再做技术清理。
+        // 0.1.5 把记账排在最末尾（释放输入宿主、停 IPC 之后），任一步抛异常或进程被终止，
+        // 这一场就整场丢掉；再加上"标记被写回"，同一场还会被记第二遍
+        // （实测 150 场里 6 场重复、累计虚高 82.1 小时）。
+        _stopping = true;
+        bool hookWasInstalledForRecord = _input?.IsHookInstalled ?? false;
+        TryAppendSessionRecord(endedBy, hookWasInstalledForRecord);
+
         // 先停 IPC：拒绝新连接、广播 EngineStopping。顺序按 docs/M2-IPC.md 第七节 ——
         // 客户端要靠 EngineStopping 区分"引擎主动停"与"管道坏了"，所以它必须在管道消失之前发出去。
         // 先停动作执行器（不再接受新动作），再卸载插件程序集（collectible 上下文）。
@@ -2106,10 +2132,11 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         _hookDropTimer?.Dispose();
         _shutdownSimulationTimer?.Dispose();
         _heartbeatTimer?.Dispose();
+        _foregroundTimer?.Dispose();   // A1：0.1.5 建了它却从不 Dispose
         WriteStatusFile();
 
         // 钩子状态必须在释放输入宿主之前取：否则记录里一律写成"钩子未安装"，与事实不符。
-        bool hookWasInstalled = _input?.IsHookInstalled ?? false;
+        // （已在进入停止流程时取过一次，这里不再重复记账。）
 
         _input?.Dispose();
         _log?.Event("ENGINE_STOP", "引擎已停止（" + endedBy + "）");
@@ -2119,33 +2146,52 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             $"运行 {final.UptimeSeconds:F0} 秒；按键事件 {final.KeyEvents}；触发 {final.TriggersFired}；" +
             $"钩子安装/重装 {final.HookInstalls}/{final.HookReinstalls}；最长回调 {final.MaxCallbackMicros:F0} 微秒");
 
-        // 把本次运行的汇总累积进会话历史：多次短时运行可以合成长时间证据（见 SessionHistoryStore）。
-        var record = new SessionRecord(
-            final.Profile,
-            _startedAt,
-            DateTimeOffset.Now,
-            final.UptimeSeconds,
-            final.KeyEvents,
-            final.TriggersFired,
-            final.HookInstalls,
-            final.HookReinstalls,
-            final.SlowCallbacks,
-            final.MaxCallbackMicros,
-            final.StateResets,
-            final.KeyUpsWithoutDown,
-            final.MatchRejections,
-            final.ConfigSource,
-            hookWasInstalled ? endedBy : endedBy + "（结束时钩子未安装）");
-
-        if (!SessionHistoryStore.TryAppend(_options.ConfigDirectory, record))
-        {
-            _log?.Warn("写入累计挂机记录失败（不影响退出）");
-        }
+        // 会话记录已在进入停止流程的那一刻写过（见 TryAppendSessionRecord）。
+        // 这里只删标记，而且必须放在**最后**：此刻定时器都已 Dispose、输入宿主已释放、
+        // 状态写入也不再刷新标记，删掉的标记不会再被写回来。
 
         SessionHistoryStore.ClearRunning(_options.ConfigDirectory, _options.Profile);
 
         _log?.Dispose();
         _log = null;
+    }
+
+    /// <summary>
+    /// 把这一场写进会话历史（0.2.0 A1：必须发生在任何技术清理之前，并单独兜住异常）。
+    /// 失败只写一条警告：退出不能因为记账失败而卡住。
+    /// </summary>
+    private void TryAppendSessionRecord(string endedBy, bool hookWasInstalled)
+    {
+        try
+        {
+            StatusSnapshot final = Snapshot();
+
+            var record = new SessionRecord(
+                final.Profile,
+                _startedAt,
+                DateTimeOffset.Now,
+                final.UptimeSeconds,
+                final.KeyEvents,
+                final.TriggersFired,
+                final.HookInstalls,
+                final.HookReinstalls,
+                final.SlowCallbacks,
+                final.MaxCallbackMicros,
+                final.StateResets,
+                final.KeyUpsWithoutDown,
+                final.MatchRejections,
+                final.ConfigSource,
+                hookWasInstalled ? endedBy : endedBy + "（结束时钩子未安装）");
+
+            if (!SessionHistoryStore.TryAppend(_options.ConfigDirectory, record))
+            {
+                _log?.Warn("写入累计挂机记录失败（不影响退出）");
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("写入累计挂机记录抛出异常（不影响退出）", ex);
+        }
     }
 
     public void Dispose() => Stop();

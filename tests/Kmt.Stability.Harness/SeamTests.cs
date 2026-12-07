@@ -41,6 +41,10 @@ internal static class SeamTests
         SlowCallbackInfo? captured = null;
         host.SlowCallback += info => captured = info;
 
+        // S1：安装原因必须随事件带出（引擎靠它区分"启动 / 计划内 / 被系统摘除后自愈"）。
+        var hookEvents = new List<HookInstallReason>();
+        host.HookInstalled += (_, kind) => hookEvents.Add(kind);
+
         bool handlerCalled = false;
         host.KeyEventHandler = (int virtualKey, bool isDown, ref CallbackSegments segments) =>
         {
@@ -65,6 +69,8 @@ internal static class SeamTests
 
         Check(ref failures, hook.InstallCount >= 1, "假钩子应被安装一次");
         Check(ref failures, host.IsHookInstalled, "假钩子装好后 IsHookInstalled 应为 true");
+        Check(ref failures, hookEvents.Count == 1 && hookEvents[0] == HookInstallReason.Startup,
+            "首装的原因应当是 Startup（S1：分类必须随事件带出，不能靠文案比对）");
 
         IntPtr buffer = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.KbdLlHookStruct>());
         try
@@ -103,6 +109,29 @@ internal static class SeamTests
         host.ReplayKeys(new[] { 0x41 }, new[] { 0x42 });
         Check(ref failures, sink.Events.Count == 2 && sink.Events[0] == "down:65" && sink.Events[1] == "up:66",
             $"回放应通过注入接缝（实测 [{string.Join(", ", sink.Events)}]）");
+
+        // ---- S1：计划内重装 ≠ 被系统摘除后自愈 ----
+        host.RequestReinstall("层 2 用例：计划内重装");
+        Thread.Sleep(300);
+
+        Check(ref failures, hookEvents.Count == 2 && hookEvents[1] == HookInstallReason.Planned,
+            $"手动重装的原因应当是 Planned（实测 [{string.Join(", ", hookEvents)}]）");
+        Check(ref failures, counters.HookReinstalls == 0,
+            $"计划内重装不得计入 hookReinstalls（实测 {counters.HookReinstalls}）");
+        Check(ref failures, counters.HookPlannedReinstalls == 1,
+            $"计划内重装应单列计数（实测 {counters.HookPlannedReinstalls}）");
+        Check(ref failures, counters.HookInstalls == 2, $"安装总数应为 2（实测 {counters.HookInstalls}）");
+
+        // ---- S2：首装失败必须让 Start() 如实返回失败 ----
+        var failingHook = new FakeHotkeyHook { InstallResult = 5 };   // 5 = ERROR_ACCESS_DENIED
+        using (var denied = new InputHost(log, new RuntimeCounters(), options, new FakeClock(), new RecordingSink(), failingHook))
+        {
+            bool started = denied.Start(TimeSpan.FromSeconds(5));
+            Check(ref failures, !started, "首装失败时 Start() 必须返回 false（0.1.5 会返回 true）");
+            Check(ref failures, !denied.IsHookInstalled, "安装失败时不应报告钩子在装");
+            Check(ref failures, denied.LastError?.Contains("安装键盘钩子失败") == true,
+                $"失败原因应当落在 LastError 里（实测：{denied.LastError}）");
+        }
 
         Console.WriteLine(failures == 0 ? "SEAMS: PASS" : $"SEAMS: FAIL（{failures} 项）");
         return failures == 0 ? 0 : 1;

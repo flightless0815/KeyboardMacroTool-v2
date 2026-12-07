@@ -57,6 +57,7 @@ internal static class Program
                 "catalog" => ShippedPluginTests.Run(options.ConfigDirectory),
                 "metrics" => MetricsTests.Run(),
                 "seams" => SeamTests.Run(options.ConfigDirectory),
+                "history" => HistoryTests.Run(options.ConfigDirectory),
                 "report" => Report(options),
                 _ => Unknown(command),
             };

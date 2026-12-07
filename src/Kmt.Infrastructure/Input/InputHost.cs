@@ -100,6 +100,16 @@ public sealed class InputHost : IDisposable
     private IntPtr _hwnd = IntPtr.Zero;
     private NativeMethods.WndProcDelegate? _wndProc;   // 必须持有强引用，否则会被 GC 回收
     private ushort _classAtom;
+
+    /// <summary>
+    /// 本实例专用的窗口类名。0.1.5 用固定名字，于是同一进程里第二个 <see cref="InputHost"/>
+    /// 会因"类已存在"而注册失败 —— 这既是 S2 用例无法构造的原因，也是 S3（输入线程异常后重建）
+    /// 必须绕开的障碍。加上进程号与实例序号，两件事一起解决。
+    /// </summary>
+    private readonly string _className =
+        "KmtInputHostWindow." + Environment.ProcessId + "." + Interlocked.Increment(ref _instanceSequence);
+
+    private static int _instanceSequence;
     private volatile bool _stopping;
 
     private long _lastHookEventMs = -1;
@@ -146,6 +156,12 @@ public sealed class InputHost : IDisposable
 
     private long _lastRawInputMs = -1;
     private long _hookInstalledAtMs = -1;
+
+    /// <summary>是否曾经成功安装过钩子（S2：首装失败后的重试不算"被系统摘除后自愈"）。</summary>
+    private volatile bool _everInstalled;
+
+    /// <summary>本次启动的首次安装失败了（S2：让 Start() 如实返回失败）。</summary>
+    private volatile bool _startupHookFailed;
     private string? _lastError;
     private string _reinstallReason = "";
 
@@ -187,8 +203,11 @@ public sealed class InputHost : IDisposable
     /// </summary>
     public KeyEventCallback? KeyEventHandler { get; set; }
 
-    /// <summary>钩子被（重新）安装时触发，参数是人类可读的原因。</summary>
-    public event Action<string>? HookInstalled;
+    /// <summary>
+    /// 钩子被（重新）安装时触发。参数是（人类可读原因, 安装原因分类）——
+    /// 分类必须交给接收方：只靠文案比对会把"计划内重装"当成"被系统摘除后自愈"（S1）。
+    /// </summary>
+    public event Action<string, HookInstallReason>? HookInstalled;
 
     /// <summary>输入状态不可信（重装、睡眠恢复）时触发，接收方应清空按下集合与顺序进度。</summary>
     public event Action<string>? InputStateInvalidated;
@@ -272,6 +291,7 @@ public sealed class InputHost : IDisposable
     public bool Start(TimeSpan? timeout = null)
     {
         _stopping = false;
+        _startupHookFailed = false;
         _ready.Reset();
 
         _thread = new Thread(ThreadMain)
@@ -281,7 +301,10 @@ public sealed class InputHost : IDisposable
         };
         _thread.Start();
 
-        return _ready.Wait(timeout ?? TimeSpan.FromSeconds(5));
+        bool ready = _ready.Wait(timeout ?? TimeSpan.FromSeconds(5));
+
+        // S2：首装失败不再装作成功 —— 否则调用方会以"钩子在装"的假设继续跑一整场。
+        return ready && !_startupHookFailed;
     }
 
     /// <summary>
@@ -348,7 +371,7 @@ public sealed class InputHost : IDisposable
                 Style = 0,
                 LpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
                 HInstance = NativeMethods.GetModuleHandleW(null),
-                LpszClassName = "KmtInputHostWindow",
+                LpszClassName = _className,
             };
 
             _classAtom = NativeMethods.RegisterClassExW(ref wndClass);
@@ -356,6 +379,7 @@ public sealed class InputHost : IDisposable
             {
                 _lastError = "RegisterClassEx 失败，Win32 错误码 " + Marshal.GetLastWin32Error();
                 _log.Error(_lastError);
+                _startupHookFailed = true;   // S2：输入宿主没起来，Start() 必须如实返回失败
                 _ready.Set();
                 return;
             }
@@ -369,6 +393,7 @@ public sealed class InputHost : IDisposable
             {
                 _lastError = "CreateWindowEx 失败，Win32 错误码 " + Marshal.GetLastWin32Error();
                 _log.Error(_lastError);
+                _startupHookFailed = true;
                 _ready.Set();
                 return;
             }
@@ -435,16 +460,28 @@ public sealed class InputHost : IDisposable
 
         _swallowedDown.Clear();
 
-        long now = _clock.NowMs;
-        _hookInstalledAtMs = now;
-
         if (installError != 0)
         {
             _lastError = "安装键盘钩子失败，Win32 错误码 " + installError;
             _counters.OnInputThreadFault();
             _log.Error(_lastError);
+
+            // S2（0.2.0）：首装失败必须让 Start() 知道。0.1.5 只记日志、线程照常跑消息循环，
+            // 于是"装不上钩子"变成一个静默状态（Start 仍返回 true），5 秒后才被看门狗当成"自愈"。
+            if (!_everInstalled) _startupHookFailed = true;
             return;
         }
+
+        // S2：时间基准只在**装成功之后**写。0.1.5 先写基准再判成败，于是"首装失败、随后重试成功"
+        // 会被看门狗记成"被系统摘除后自愈" —— hookReinstalls 这个判据就假了。
+        bool wasEverInstalled = _everInstalled;
+        long now = _clock.NowMs;
+        _hookInstalledAtMs = now;
+        _everInstalled = true;
+
+        // 从未成功过时的重试按"启动"口径记账，并单独落一条 HOOK_INSTALL_RETRIED。
+        bool retriedStartup = !wasEverInstalled && kind == HookInstallReason.WatchedDrop;
+        HookInstallReason effectiveKind = retriedStartup ? HookInstallReason.Startup : kind;
 
         // 安装成功的瞬间作为"钩子存活"的基准。若沿用旧时间戳，重装后拿它跟新到达的 Raw Input 事件比较，
         // 会立刻再次判定"钩子已死"，形成连环重装。
@@ -453,23 +490,29 @@ public sealed class InputHost : IDisposable
         Interlocked.Exchange(ref _rawEventsSinceHook, 0);
         Interlocked.Exchange(ref _firstRawEventSinceHookMs, -1);
 
-        _counters.OnHookInstalled(kind);
+        _counters.OnHookInstalled(effectiveKind);
 
         // 日志分类按"原因"分开：HOOK_INSTALLED（启动）/ HOOK_REINSTALLED（被系统摘除后自愈）/
-        // HOOK_REINSTALLED_PLANNED（计划内：桌面回来、系统恢复、手动请求）。
+        // HOOK_REINSTALLED_PLANNED（计划内：桌面回来、系统恢复、手动请求）/
+        // HOOK_INSTALL_RETRIED（首装失败后的重试，S2）。
         // 分开的理由与计数一致：M1 的判读口径是"HOOK_REINSTALLED 应为 0"，
         // 计划内重装混进来的话这条口径就失效了（0.1.5 修）。
-        string category = kind switch
-        {
-            HookInstallReason.Startup => "HOOK_INSTALLED",
-            HookInstallReason.WatchedDrop => "HOOK_REINSTALLED",
-            _ => "HOOK_REINSTALLED_PLANNED",
-        };
+        string category = retriedStartup
+            ? "HOOK_INSTALL_RETRIED"
+            : effectiveKind switch
+            {
+                HookInstallReason.Startup => "HOOK_INSTALLED",
+                HookInstallReason.WatchedDrop => "HOOK_REINSTALLED",
+                _ => "HOOK_REINSTALLED_PLANNED",
+            };
         _log.Event(category, reason);
 
         // 重装后输入状态不可信，必须通知引擎清空，否则会遗留"卡住的按键"。
         InputStateInvalidated?.Invoke(reason);
-        HookInstalled?.Invoke(reason);
+
+        // S1（0.2.0）：把安装原因一起交出去 —— 只有"被系统摘除后自愈"才该算恢复，
+        // 0.1.5 靠中文文案比对（reason == "启动"），于是计划内重装全被当成恢复（约 300 次误报）。
+        HookInstalled?.Invoke(reason, effectiveKind);
     }
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)

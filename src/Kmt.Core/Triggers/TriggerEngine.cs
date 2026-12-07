@@ -60,6 +60,12 @@ public sealed class TriggerEngine
 
     private readonly PressedKeys _pressed = new();
 
+    /// <summary>
+    /// 影子按下集合（S6）：<see cref="ResetInputState"/> 清空 <see cref="_pressed"/> 之前照的相。
+    /// 预分配、只用位图操作，钩子线程上零分配。
+    /// </summary>
+    private readonly PressedKeys _shadow = new();
+
     /// <summary>全局宏开关（「启用宏」；由引擎在运行期切换，**不进配置**）。</summary>
     public bool MacrosActive { get; set; } = true;
 
@@ -609,7 +615,16 @@ public sealed class TriggerEngine
     public TriggerDecision OnKeyUp(int virtualKey)
     {
         bool wasDown = _pressed.Remove(virtualKey);
-        if (!wasDown) KeyUpWithoutDown?.Invoke(virtualKey);
+        if (!wasDown)
+        {
+            // S6：影子集合里有的键，是我们自己在 ResetInputState 里抹掉的按下 ——
+            // 它的抬起是合法的收尾，不计入 keyUpsWithoutDown（只把它从影子里摘掉）。
+            if (!_shadow.Remove(virtualKey)) KeyUpWithoutDown?.Invoke(virtualKey);
+        }
+        else if (_shadow.Count > 0)
+        {
+            _shadow.Remove(virtualKey);   // 正常抬起：影子只保留"被抹掉、还没抬起来"的那批
+        }
 
         // 保持键被放开（或所有键都放开了）→ 把扣住的那些按最长优先结算。
         TriggerDecision settled = PickPendingSequence(virtualKey, allReleased: _pressed.Count == 0);
@@ -649,9 +664,15 @@ public sealed class TriggerEngine
         return settled;
     }
 
-    /// <summary>清空全部输入状态（钩子重装 / 睡眠恢复 / 会话解锁后必须调用）。</summary>
+    /// <summary>清空全部输入状态（钩子重装 / 睡眠恢复 / 会话解锁 / 切套后必须调用）。</summary>
     public void ResetInputState()
     {
+        // S6（0.2.0）：清空之前先把"物理上还按着"的键照进影子集合。
+        // 清空之后它们的抬起事件仍会到达 —— 那不是"没按下过的抬起"，而是我们自己把按下记录
+        // 抹掉了。最典型的形态是 Alt+Tab：前台变化 → 切套 → 清空（含仍按着的 Alt）→
+        // Alt 抬起被判成 up-without-down（实测单场 421 次，让这条"应为 0"的判据彻底失效）。
+        _pressed.CopyTo(_shadow);
+
         _pressed.Clear();
         if (_progress.Length > 0) Array.Clear(_progress, 0, _progress.Length);
         if (_lastStepMs.Length > 0) Array.Clear(_lastStepMs, 0, _lastStepMs.Length);
