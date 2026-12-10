@@ -1314,8 +1314,16 @@ public sealed class EngineHost : IDisposable, IIpcEngine
                 hold.Cancel();
             }
 
+            // 前台探测 + 应用套选择：这两段在钩子回调里发生在"判定"之前（A2 的分段把它们算进
+            // 了"判定"段），实测 0.2.1 首版只预热了 TriggerEngine，第一次按键仍剩 4.7 ms —— 就是这里。
+            for (int round = 0; round < 3; round++)
+            {
+                _foreground.TryGetCachedProcessName(out _);
+                ActiveRuntime();
+            }
+
             _log?.Event("WARMUP",
-                $"按键热路径预热完成（{stopwatch.Elapsed.TotalMilliseconds:F1} ms）：判定 / 全按结算 / 扣键回放");
+                $"按键热路径预热完成（{stopwatch.Elapsed.TotalMilliseconds:F1} ms）：判定 / 全按结算 / 扣键回放 / 前台与应用套");
         }
         catch (Exception ex)
         {
