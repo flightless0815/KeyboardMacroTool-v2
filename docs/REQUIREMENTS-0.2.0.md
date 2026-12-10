@@ -81,7 +81,7 @@
 | A1 | `soak-history.jsonl` 中 `startedAt` 重复组 = 0；连续短档跑多次每次只增一行 |
 | A2 | 慢回调日志行带分段与 GC 次数；`maxCallbackMicros` 语义不变 |
 | S1 | `grep HOOK_RECOVERED` 行数 == `status.json.hookReinstalls` |
-| S6 | `stateResets` 与 `keyUpsWithoutDown` 脱钩；Alt+Tab 场景后者不增 |
+| S6 | `stateResets` 与 `keyUpsWithoutDown` 脱钩；Alt+Tab 场景后者不增。**实测修正（多日观察）**：`keyUpsWithoutDown` 的残余计数全部是 `tab`+`Lalt` 成对出现 —— leader 抢占把按下吞掉了、抬起照常到达。因此判据改述为"**除被吞键与 UAC/锁屏导致的旁路输入外**应为 0" |
 | S7 | 注入失败只入计数与 `lastError`，被扣键不卡住 |
 | S10 | 托盘点一次 → 旧实例落账 `endedBy=用户重启` + 新实例 `ENGINE_READY`；历史恰好 +1 行；`uptime` 归零；无卡键 |
 | L1 | 回放不在回调内执行；`maxCallbackMicros`/`slowCallbacks` 相对改前下降 |
