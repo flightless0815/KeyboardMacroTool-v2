@@ -22,11 +22,22 @@ param(
     [string] $Configuration = 'Release',
     [string] $Milestone = 'm3a',
     [string] $DistRoot = '',
-    [switch] $SelfContained
+    [switch] $SelfContained,
+    # Distribution builds must not carry machine paths or symbols. Default = clean: no .pdb, and every
+    # absolute source path mapped to /_/ (see the workspace rule: nothing about this machine except the
+    # committer identity may reach the remote). Pass -IncludeSymbols only for a local debugging build.
+    [switch] $IncludeSymbols
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+# Build flags shared by every project in a distribution package.
+$cleanArgs = @('-p:Deterministic=true')
+if (-not $IncludeSymbols) {
+    $cleanArgs += '-p:DebugType=none'
+    $cleanArgs += ('-p:PathMap=' + $repoRoot + '=/_/')
+}
 
 if ([string]::IsNullOrWhiteSpace($DistRoot)) {
     $DistRoot = Join-Path $repoRoot 'dist'
@@ -71,10 +82,10 @@ foreach ($project in $projects) {
     Write-Host "publishing $($project.Name) ($Configuration)..."
     if ($SelfContained) {
         & $dotnet publish (Join-Path $repoRoot $project.Path) -c $Configuration -o $outputDirectory `
-            -r win-x64 --self-contained true -v q -nologo
+            -r win-x64 --self-contained true -v q -nologo @cleanArgs
     }
     else {
-        & $dotnet publish (Join-Path $repoRoot $project.Path) -c $Configuration -o $outputDirectory -v q -nologo
+        & $dotnet publish (Join-Path $repoRoot $project.Path) -c $Configuration -o $outputDirectory -v q -nologo @cleanArgs
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -84,6 +95,12 @@ Write-Host "installing action plugins ($Configuration)..."
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'plugins.ps1') `
     -Configuration $Configuration -OutDirectory (Join-Path $outputDirectory 'plugins') -Quiet
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Belt and braces: even with DebugType=none, drop anything symbolic from a distribution package.
+if (-not $IncludeSymbols) {
+    Get-ChildItem $outputDirectory -Recurse -File -Filter '*.pdb' -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item $_.FullName -Force }
+}
 
 Write-Host ""
 Write-Host "===== $outputDirectory ====="

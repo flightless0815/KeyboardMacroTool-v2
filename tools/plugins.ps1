@@ -21,11 +21,20 @@
 param(
     [string] $Configuration = 'Debug',
     [string] $OutDirectory = '',
+    # Distribution packages must not carry machine paths or symbols; -IncludeSymbols is for a local
+    # debugging build only (same rule as publish.ps1).
+    [switch] $IncludeSymbols,
     [switch] $Quiet
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+$cleanArgs = @('-p:Deterministic=true')
+if (-not $IncludeSymbols) {
+    $cleanArgs += '-p:DebugType=none'
+    $cleanArgs += ('-p:PathMap=' + $repoRoot + '=/_/')
+}
 
 # Plugin projects: assembly name -> project path + TFM folder in its build output.
 # One DLL = one function: every shipped feature is its own plugin project (the three legacy
@@ -58,7 +67,7 @@ $dotnet = Join-Path $PSScriptRoot 'dotnet.ps1'
 
 foreach ($plugin in $plugins) {
     if (-not $Quiet) { Write-Host "building $($plugin.Name) ($Configuration)..." }
-    & $dotnet build (Join-Path $repoRoot $plugin.Path) -c $Configuration -v q -nologo
+    & $dotnet build (Join-Path $repoRoot $plugin.Path) -c $Configuration -v q -nologo @cleanArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
