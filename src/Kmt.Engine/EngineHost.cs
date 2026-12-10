@@ -140,6 +140,9 @@ public sealed class EngineHost : IDisposable, IIpcEngine
     /// </summary>
     private volatile bool _stopping;
 
+    /// <summary>按键热路径是否已预热（0.2.1）：只在第一次加载配置时做一次。</summary>
+    private bool _hotPathWarmed;
+
     /// <summary>会话标记的刷新节流（R1）：默认每 6 次状态写入刷一次（5 秒 → 约 30 秒）。</summary>
     private const int MarkerRefreshEveryStatusWrites = 6;
     private int _statusWritesSinceMarker;
@@ -1255,6 +1258,70 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         }
 
         _runtimeAppSetId = _lockedAppSetId ?? _defaultAppSetId ?? "";
+
+        // 0.2.1：按键热路径预热。实测（4/4 实例）新实例启动后第一次按键要花 6–11 毫秒，
+        // 其中 96% 落在"判定"段、GC 计数为 0 —— 那是判定路径的首次调用 JIT。
+        // 这里趁加载配置的时机，用一套**临时对象**把同一批代码走一遍：不注入键、不触发动作、
+        // 不碰真实引擎状态；把这段开销从"用户第一次按键"挪到"启动期"。
+        if (!_hotPathWarmed)
+        {
+            _hotPathWarmed = true;
+            WarmUpHotPath(_appSets.Values.FirstOrDefault()?.Engine.Set.Macros ?? Array.Empty<MacroDefinition>());
+        }
+    }
+
+    /// <summary>
+    /// 预热按键热路径（0.2.1）。
+    ///
+    /// 为什么用临时对象而不是真实引擎：真实引擎的按下集合/进度/延迟窗口是有状态的，
+    /// 拿它做预热会污染用户的第一批按键。JIT 是按**方法**编译的，临时实例走的是同一份代码，
+    /// 所以用哪份数据预热都一样。
+    /// </summary>
+    private void WarmUpHotPath(IReadOnlyList<MacroDefinition> macros)
+    {
+        try
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+            // 三轮：第一轮把判定主干编译出来，后面两轮走到"已编译"的分支里（廉价）。
+            for (int round = 0; round < 3; round++)
+            {
+                var probe = new TriggerEngine { MacrosActive = true };
+                probe.Reload(macros);
+
+                long now = MonotonicClock.NowMs + round;
+                probe.OnKeyDown(KeyCatalog.VkLWin, now);
+                probe.OnKeyDown(KeyCatalog.VkLControl, now + 1);
+                probe.OnKeyDown(0x41, now + 2);              // 'A'
+                probe.OnKeyUp(0x41);
+                probe.OnKeyUp(KeyCatalog.VkLControl);
+                probe.OnKeyUp(KeyCatalog.VkLWin);
+
+                // 全按宏的结算路径（组合键那一类）
+                probe.OnKeyDown(KeyCatalog.VkLShift, now + 3);
+                probe.OnKeyDown(0x42, now + 4);              // 'B'
+                probe.OnKeyUp(0x42);
+                probe.OnKeyUp(KeyCatalog.VkLShift);
+            }
+
+            // leader 扣键 / 回放计划那条路径（真实使用里最常走，也最容易踩到未编译代码）
+            for (int round = 0; round < 3; round++)
+            {
+                var hold = new Kmt.Core.Input.LeaderHoldSession();
+                hold.Begin(0, new[] { KeyCatalog.VkLWin, KeyCatalog.VkLShift }, KeyCatalog.VkF23, 5000);
+                hold.OnKey(0x43, isDown: true, continuesSequence: true, 1, out _, out _);
+                hold.OnKey(0x43, isDown: false, continuesSequence: true, 2, out _, out _);
+                hold.Cancel();
+            }
+
+            _log?.Event("WARMUP",
+                $"按键热路径预热完成（{stopwatch.Elapsed.TotalMilliseconds:F1} ms）：判定 / 全按结算 / 扣键回放");
+        }
+        catch (Exception ex)
+        {
+            // 预热失败不影响任何功能：最坏情况就是回到"第一次按键慢一下"。
+            _log?.Warn("按键热路径预热失败（不影响功能）：" + ex.Message);
+        }
     }
 
     /// <summary>

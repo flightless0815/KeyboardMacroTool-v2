@@ -39,16 +39,24 @@ public sealed class PressedKeys
         (uint)virtualKey <= KeyCatalog.MaxVirtualKey &&
         (_bits[virtualKey >> 6] & (1UL << (virtualKey & 63))) != 0;
 
-    /// <summary>按"必需键"语义判断是否按下（通用修饰键匹配任意一侧）。</summary>
+    /// <summary>
+    /// 按"必需键"语义判断是否按下：Ctrl / Alt 的左右两侧互通（含带标记的写法），
+    /// Shift 仅通用写法互通 —— 与 <see cref="KeyCatalog.Matches"/> 是同一套口径。
+    /// </summary>
     public bool ContainsMatching(int requiredKey)
     {
         if (Contains(requiredKey)) return true;
 
         return requiredKey switch
         {
-            KeyCatalog.VkControl => Contains(KeyCatalog.VkLControl) || Contains(KeyCatalog.VkRControl),
+            KeyCatalog.VkControl or KeyCatalog.VkLControl or KeyCatalog.VkRControl =>
+                Contains(KeyCatalog.VkControl) || Contains(KeyCatalog.VkLControl) || Contains(KeyCatalog.VkRControl),
+
+            KeyCatalog.VkMenu or KeyCatalog.VkLMenu or KeyCatalog.VkRMenu =>
+                Contains(KeyCatalog.VkMenu) || Contains(KeyCatalog.VkLMenu) || Contains(KeyCatalog.VkRMenu),
+
             KeyCatalog.VkShift => Contains(KeyCatalog.VkLShift) || Contains(KeyCatalog.VkRShift),
-            KeyCatalog.VkMenu => Contains(KeyCatalog.VkLMenu) || Contains(KeyCatalog.VkRMenu),
+
             KeyCatalog.VkLWin => Contains(KeyCatalog.VkRWin),
             KeyCatalog.VkRWin => Contains(KeyCatalog.VkLWin),
             _ => false,

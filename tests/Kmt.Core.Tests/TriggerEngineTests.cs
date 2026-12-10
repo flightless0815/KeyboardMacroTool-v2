@@ -12,6 +12,7 @@ internal static class TriggerEngineTests
     private const int KeyN = 0x4E;
     private const int KeyC = 0x43;
     private const int KeyX = 0x58;
+    private const int KeyB = 0x42;
     private const int KeyP = 0x50;
     private const int KeyO = 0x4F;
 
@@ -348,6 +349,49 @@ internal static class TriggerEngineTests
             engine.ResetInputState();
             Assert.Equal(0, engine.PressedCount, "按下集合被清空");
             Assert.False(engine.OnKeyDown(KeyA, 2).Fired, "进度被清空后不会误触发");
+        });
+
+        yield return new TestCase("左右 Ctrl 互通：写 Lctrl 的宏用右 Ctrl 也能触发（0.2.1）", () =>
+        {
+            var engine = EngineWith(Macro("Lctrl+a", partial: false));
+            engine.OnKeyDown(KeyCatalog.VkRControl, 0);
+            Assert.True(engine.OnKeyDown(KeyA, 1).Fired, "右 Ctrl 应当满足要求左 Ctrl 的宏");
+        });
+
+        yield return new TestCase("左右 Ctrl 互通（反向）：写 Rctrl 的宏用左 Ctrl 也能触发", () =>
+        {
+            var engine = EngineWith(Macro("Rctrl+a", partial: false));
+            engine.OnKeyDown(KeyCatalog.VkLControl, 0);
+            Assert.True(engine.OnKeyDown(KeyA, 1).Fired, "左 Ctrl 应当满足要求右 Ctrl 的宏");
+        });
+
+        yield return new TestCase("左右 Alt 互通：写 Ralt 的宏用左 Alt 也能触发（0.2.1）", () =>
+        {
+            var engine = EngineWith(Macro("Ralt+b", partial: false));
+            engine.OnKeyDown(KeyCatalog.VkLMenu, 0);
+            Assert.True(engine.OnKeyDown(KeyB, 1).Fired, "左 Alt 应当满足要求右 Alt 的宏");
+        });
+
+        yield return new TestCase("不带左右标记的修饰键：两侧都能触发（Ctrl / Alt）", () =>
+        {
+            var ctrl = EngineWith(Macro("ctrl+b", partial: false));
+            ctrl.OnKeyDown(KeyCatalog.VkRControl, 0);
+            Assert.True(ctrl.OnKeyDown(KeyB, 1).Fired, "不写左右的 ctrl 应当接受右 Ctrl");
+
+            var alt = EngineWith(Macro("alt+b", partial: false));
+            alt.OnKeyDown(KeyCatalog.VkLMenu, 0);
+            Assert.True(alt.OnKeyDown(KeyB, 1).Fired, "不写左右的 alt 应当接受左 Alt");
+        });
+
+        yield return new TestCase("Shift 仍区分左右：写 Lshift 的宏不认右 Shift（保持既有语义）", () =>
+        {
+            var engine = EngineWith(Macro("Lshift+c", partial: false));
+            engine.OnKeyDown(KeyCatalog.VkRShift, 0);
+            Assert.False(engine.OnKeyDown(KeyC, 1).Fired, "右 Shift 不应满足要求左 Shift 的宏");
+
+            var again = EngineWith(Macro("Lshift+c", partial: false));
+            again.OnKeyDown(KeyCatalog.VkLShift, 0);
+            Assert.True(again.OnKeyDown(KeyC, 1).Fired, "左 Shift 仍应触发");
         });
 
         yield return new TestCase("状态恢复：清空后被抹掉的键抬起不算 up-without-down（S6，Alt+Tab 形状）", () =>

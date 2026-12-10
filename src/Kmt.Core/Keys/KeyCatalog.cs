@@ -194,7 +194,13 @@ public static class KeyCatalog
         VkLWin or VkRWin;
 
     /// <summary>
-    /// 必需键与实际按键是否匹配。通用修饰键匹配任意一侧；win 视左右为同一个键。
+    /// 必需键与实际按键是否匹配。
+    ///
+    /// 0.2.1（使用者要求）：
+    ///   · 通用修饰键（<c>ctrl</c> / <c>alt</c> / <c>shift</c>）匹配任意一侧 —— 一直如此；
+    ///   · **带左右标记的 Ctrl / Alt 现在两侧互通**（写 <c>Lctrl</c> 用右 Ctrl 也能触发，反之亦然）；
+    ///   · **Shift 仍区分左右**（"按右 Shift 不触发要求左 Shift 的序列"这条行为有用例钉住，未放开）；
+    ///   · Win 视左右为同一个键（旧行为）。
     /// </summary>
     public static bool Matches(int required, int actual)
     {
@@ -202,9 +208,15 @@ public static class KeyCatalog
 
         return required switch
         {
-            VkControl => actual is VkLControl or VkRControl,
+            // Ctrl 家族：写 L / R / 不写，三者一律接受两侧
+            VkControl or VkLControl or VkRControl => actual is VkControl or VkLControl or VkRControl,
+
+            // Alt 家族：同上
+            VkMenu or VkLMenu or VkRMenu => actual is VkMenu or VkLMenu or VkRMenu,
+
+            // Shift：通用写法接受两侧；带标记的仍按标记（保持既有语义，有用例覆盖）
             VkShift => actual is VkLShift or VkRShift,
-            VkMenu => actual is VkLMenu or VkRMenu,
+
             VkLWin => actual == VkRWin,
             VkRWin => actual == VkLWin,
             _ => false,

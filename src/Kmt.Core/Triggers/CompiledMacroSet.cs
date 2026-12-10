@@ -256,9 +256,15 @@ public sealed class CompiledMacroSet
     /// <summary>某个"必需键"实际可能以哪些键码上报。</summary>
     public static int[] ExpandMatches(int requiredKey) => requiredKey switch
     {
-        KeyCatalog.VkControl => new[] { KeyCatalog.VkControl, KeyCatalog.VkLControl, KeyCatalog.VkRControl },
+        // 0.2.1：候选位图必须与 KeyCatalog.Matches 口径一致 —— 否则"写 Lctrl、按右 Ctrl"
+        // 连候选宏都不会被考虑（这一步发生在判定之前）。Ctrl / Alt 两侧互通，Shift 仍区分。
+        KeyCatalog.VkControl or KeyCatalog.VkLControl or KeyCatalog.VkRControl =>
+            new[] { KeyCatalog.VkControl, KeyCatalog.VkLControl, KeyCatalog.VkRControl },
+
+        KeyCatalog.VkMenu or KeyCatalog.VkLMenu or KeyCatalog.VkRMenu =>
+            new[] { KeyCatalog.VkMenu, KeyCatalog.VkLMenu, KeyCatalog.VkRMenu },
+
         KeyCatalog.VkShift => new[] { KeyCatalog.VkShift, KeyCatalog.VkLShift, KeyCatalog.VkRShift },
-        KeyCatalog.VkMenu => new[] { KeyCatalog.VkMenu, KeyCatalog.VkLMenu, KeyCatalog.VkRMenu },
         KeyCatalog.VkLWin => new[] { KeyCatalog.VkLWin, KeyCatalog.VkRWin },
         KeyCatalog.VkRWin => new[] { KeyCatalog.VkLWin, KeyCatalog.VkRWin },
         _ => new[] { requiredKey },
