@@ -31,7 +31,7 @@ public static class HotkeyText
         foreach (int key in virtualKeys)
         {
             if (key <= 0 || key > KeyCatalog.MaxVirtualKey) continue;
-            pressed.Add(NormalizeModifier(key));
+            pressed.Add(key);
         }
 
         if (pressed.Count == 0) return pressed;
@@ -53,14 +53,14 @@ public static class HotkeyText
         return arranged;
     }
 
-    /// <summary>把左右区分的修饰键折叠为通用修饰键（其余键原样返回）。</summary>
-    private static int NormalizeModifier(int virtualKey) => virtualKey switch
-    {
-        KeyCatalog.VkLControl or KeyCatalog.VkRControl => KeyCatalog.VkControl,
-        KeyCatalog.VkLShift or KeyCatalog.VkRShift => KeyCatalog.VkShift,
-        KeyCatalog.VkLMenu or KeyCatalog.VkRMenu => KeyCatalog.VkMenu,
-        _ => virtualKey,
-    };
+    // 0.2.1：录制**保留左右**。
+    //
+    // 0.1.x 的写法是"把左右区分的修饰键折叠成通用修饰键"（左 Ctrl 录成 ctrl、右 Alt 录成 alt），
+    // 好处是录出来更泛用，坏处是使用者按下右 Ctrl 录好的宏，左边也会触发 —— 他要的是"按下哪一侧就
+    // 只认哪一侧"。现在：
+    //   · 录制 → 原样保留 L/R（`Rctrl+a`、`Lalt+shift+f1`）；
+    //   · 想让它两侧都算，就把文本里的 `Rctrl` 手改成 `ctrl`（解析器认通用写法，匹配时两侧都成立）。
+    // 反过来（"没有 L/R 标的设定为两种都能触发"）由 KeyCatalog.Matches 的通用修饰键分支保证。
 
     private static int ModifierRank(int key) => key switch
     {

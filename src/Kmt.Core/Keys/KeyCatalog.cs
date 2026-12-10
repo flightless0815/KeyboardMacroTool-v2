@@ -196,11 +196,12 @@ public static class KeyCatalog
     /// <summary>
     /// 必需键与实际按键是否匹配。
     ///
-    /// 0.2.1（使用者要求）：
-    ///   · 通用修饰键（<c>ctrl</c> / <c>alt</c> / <c>shift</c>）匹配任意一侧 —— 一直如此；
-    ///   · **带左右标记的 Ctrl / Alt 现在两侧互通**（写 <c>Lctrl</c> 用右 Ctrl 也能触发，反之亦然）；
-    ///   · **Shift 仍区分左右**（"按右 Shift 不触发要求左 Shift 的序列"这条行为有用例钉住，未放开）；
-    ///   · Win 视左右为同一个键（旧行为）。
+    /// 口径（0.2.1 起明确）：
+    ///   · **不写左右**的通用修饰键（<c>ctrl</c> / <c>alt</c> / <c>shift</c>）两侧都算 ——
+    ///     手写时就写 <c>ctrl</c>，无论按左 Ctrl 还是右 Ctrl 都能触发；
+    ///   · **写了左右**的（<c>Lctrl</c> / <c>Rctrl</c> / <c>Lalt</c> / <c>Ralt</c> / <c>Lshift</c> / <c>Rshift</c>）
+    ///     只认自己那一侧 —— 录制出来的热键就是这种形状，按下哪一侧就只认哪一侧；
+    ///   · Win 视左右为同一个键（旧行为，Windows 层面对多数组合键不区分）。
     /// </summary>
     public static bool Matches(int required, int actual)
     {
@@ -208,15 +209,9 @@ public static class KeyCatalog
 
         return required switch
         {
-            // Ctrl 家族：写 L / R / 不写，三者一律接受两侧
-            VkControl or VkLControl or VkRControl => actual is VkControl or VkLControl or VkRControl,
-
-            // Alt 家族：同上
-            VkMenu or VkLMenu or VkRMenu => actual is VkMenu or VkLMenu or VkRMenu,
-
-            // Shift：通用写法接受两侧；带标记的仍按标记（保持既有语义，有用例覆盖）
+            VkControl => actual is VkLControl or VkRControl,
             VkShift => actual is VkLShift or VkRShift,
-
+            VkMenu => actual is VkLMenu or VkRMenu,
             VkLWin => actual == VkRWin,
             VkRWin => actual == VkLWin,
             _ => false,

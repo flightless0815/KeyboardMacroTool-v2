@@ -1,4 +1,4 @@
-using Kmt.Core.Input;
+﻿using Kmt.Core.Input;
 using Kmt.Core.Keys;
 
 namespace Kmt.Core.Tests;
@@ -57,7 +57,7 @@ internal static class HotkeyRecordingTests
 
             Assert.Equal(HotkeyRecordingEnd.Completed, ended, "全部松开才结束");
             Assert.True(keys is { Length: 5 }, "要回传按下的键（供界面显示）");
-            Assert.Equal("shift+win+copilot+m+c", session.Text, "文本必须能被解析回同一个触发条件");
+            Assert.Equal("Lshift+win+copilot+m+c", session.Text, "文本必须能被解析回同一个触发条件（0.2.1：左右原样保留）");
         });
 
         yield return new TestCase("录制：重复键如实记下（顺序触发要它；全按触发在解析时天然折叠）", () =>
@@ -95,7 +95,7 @@ internal static class HotkeyRecordingTests
             Assert.Equal(HotkeyRecordingEnd.Completed, ended, "全部松开 → 完成");
             // 录制不替使用者决定"这段是组合还是序列"：写出来的是他真实按下的东西。
             // 全按触发在解析时把重复折叠成一组键（见 HotkeyParser 的用例），所以这里保留不会出错。
-            Assert.Equal("ctrl+p+p", session.Text, "录到什么就是什么");
+            Assert.Equal("Lctrl+p+p", session.Text, "录到什么就是什么");
         });
 
         yield return new TestCase("录制：修饰键之外能记下 10 个按键（上限够用）", () =>
@@ -143,7 +143,7 @@ internal static class HotkeyRecordingTests
             Assert.True(swallow, "Esc 也要吞（否则它会漏给当前窗口）");
             Assert.Equal(HotkeyRecordingEnd.Cancelled, ended, "Esc = 取消");
             Assert.True(!session.IsActive, "取消后不再吞键");
-            Assert.Equal("ctrl", session.Text, "Esc 不得进入热键文本");
+            Assert.Equal("Lctrl", session.Text, "Esc 不得进入热键文本");
         });
 
         yield return new TestCase("录制：一直没人按键 → 空等超时", () =>

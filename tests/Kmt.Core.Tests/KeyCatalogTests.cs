@@ -49,11 +49,12 @@ internal static class KeyCatalogTests
             Assert.True(KeyCatalog.Matches(KeyCatalog.VkControl, KeyCatalog.VkLControl), "ctrl 匹配左 Ctrl");
             Assert.True(KeyCatalog.Matches(KeyCatalog.VkControl, KeyCatalog.VkRControl), "ctrl 匹配右 Ctrl");
 
-            // 0.2.1：带左右标记的 Ctrl / Alt 两侧互通（使用者要求）
-            Assert.True(KeyCatalog.Matches(KeyCatalog.VkLControl, KeyCatalog.VkRControl), "Lctrl 也接受右 Ctrl");
-            Assert.True(KeyCatalog.Matches(KeyCatalog.VkRControl, KeyCatalog.VkLControl), "Rctrl 也接受左 Ctrl");
-            Assert.True(KeyCatalog.Matches(KeyCatalog.VkLMenu, KeyCatalog.VkRMenu), "Lalt 也接受右 Alt");
-            Assert.True(KeyCatalog.Matches(KeyCatalog.VkRMenu, KeyCatalog.VkLMenu), "Ralt 也接受左 Alt");
+            // 0.2.1：写了左右的只认自己那一侧（录制出来的就是这种形状）；
+            // 只想要"两侧都算"就写不带左右的通用写法。
+            Assert.False(KeyCatalog.Matches(KeyCatalog.VkLControl, KeyCatalog.VkRControl), "Lctrl 不匹配右 Ctrl");
+            Assert.False(KeyCatalog.Matches(KeyCatalog.VkRControl, KeyCatalog.VkLControl), "Rctrl 不匹配左 Ctrl");
+            Assert.False(KeyCatalog.Matches(KeyCatalog.VkLMenu, KeyCatalog.VkRMenu), "Lalt 不匹配右 Alt");
+            Assert.False(KeyCatalog.Matches(KeyCatalog.VkRMenu, KeyCatalog.VkLMenu), "Ralt 不匹配左 Alt");
 
             Assert.True(KeyCatalog.Matches(KeyCatalog.VkShift, KeyCatalog.VkRShift), "shift 匹配右 Shift");
             Assert.False(KeyCatalog.Matches(KeyCatalog.VkLShift, KeyCatalog.VkRShift), "Shift 仍区分左右");

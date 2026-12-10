@@ -351,25 +351,26 @@ internal static class TriggerEngineTests
             Assert.False(engine.OnKeyDown(KeyA, 2).Fired, "进度被清空后不会误触发");
         });
 
-        yield return new TestCase("左右 Ctrl 互通：写 Lctrl 的宏用右 Ctrl 也能触发（0.2.1）", () =>
+        yield return new TestCase("带左右标记的修饰键只认自己那一侧：Lctrl 不认右 Ctrl（0.2.1）", () =>
         {
             var engine = EngineWith(Macro("Lctrl+a", partial: false));
             engine.OnKeyDown(KeyCatalog.VkRControl, 0);
-            Assert.True(engine.OnKeyDown(KeyA, 1).Fired, "右 Ctrl 应当满足要求左 Ctrl 的宏");
+            Assert.False(engine.OnKeyDown(KeyA, 1).Fired, "写了 Lctrl 就不该被右 Ctrl 触发");
+
+            var again = EngineWith(Macro("Lctrl+a", partial: false));
+            again.OnKeyDown(KeyCatalog.VkLControl, 0);
+            Assert.True(again.OnKeyDown(KeyA, 1).Fired, "左 Ctrl 仍应触发");
         });
 
-        yield return new TestCase("左右 Ctrl 互通（反向）：写 Rctrl 的宏用左 Ctrl 也能触发", () =>
-        {
-            var engine = EngineWith(Macro("Rctrl+a", partial: false));
-            engine.OnKeyDown(KeyCatalog.VkLControl, 0);
-            Assert.True(engine.OnKeyDown(KeyA, 1).Fired, "左 Ctrl 应当满足要求右 Ctrl 的宏");
-        });
-
-        yield return new TestCase("左右 Alt 互通：写 Ralt 的宏用左 Alt 也能触发（0.2.1）", () =>
+        yield return new TestCase("带左右标记的修饰键只认自己那一侧：Ralt 不认左 Alt", () =>
         {
             var engine = EngineWith(Macro("Ralt+b", partial: false));
             engine.OnKeyDown(KeyCatalog.VkLMenu, 0);
-            Assert.True(engine.OnKeyDown(KeyB, 1).Fired, "左 Alt 应当满足要求右 Alt 的宏");
+            Assert.False(engine.OnKeyDown(KeyB, 1).Fired, "写了 Ralt 就不该被左 Alt 触发");
+
+            var again = EngineWith(Macro("Ralt+b", partial: false));
+            again.OnKeyDown(KeyCatalog.VkRMenu, 0);
+            Assert.True(again.OnKeyDown(KeyB, 1).Fired, "右 Alt 仍应触发");
         });
 
         yield return new TestCase("不带左右标记的修饰键：两侧都能触发（Ctrl / Alt）", () =>

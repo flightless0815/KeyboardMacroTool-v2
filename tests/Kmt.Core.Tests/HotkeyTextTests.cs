@@ -25,21 +25,28 @@ internal static class HotkeyTextTests
                 KeyCatalog.VkLShift,          // shift（左）
             });
 
-            Assert.Equal("ctrl+alt+shift+f10", text, "顺序必须固定，否则同一组合会有多种写法");
+            Assert.Equal("ctrl+Lalt+Lshift+f10", text, "顺序必须固定（同一组合不能有多种写法）；左右原样保留");
         });
 
-        yield return new TestCase("热键文本：左右修饰键折叠成通用写法（匹配时对两侧都成立）", () =>
+        yield return new TestCase("热键文本：录制保留左右（Lctrl / Rctrl / Lalt / Rshift 原样写出）", () =>
         {
-            Assert.Equal("ctrl+a", HotkeyText.Compose(new[] { KeyCatalog.VkLControl, KeyCatalog.VkA }), "左 Ctrl → ctrl");
-            Assert.Equal("ctrl+a", HotkeyText.Compose(new[] { KeyCatalog.VkRControl, KeyCatalog.VkA }), "右 Ctrl → ctrl");
-            Assert.Equal("alt+shift+f1", HotkeyText.Compose(new[] { KeyCatalog.VkLMenu, KeyCatalog.VkRShift, KeyCatalog.VkF1 }),
-                "左右 Alt/Shift 同样折叠");
+            // 0.2.1（使用者要求）：录制不再把左右折叠成通用写法 —— 按下哪一侧就只认哪一侧。
+            Assert.Equal("Lctrl+a", HotkeyText.Compose(new[] { KeyCatalog.VkLControl, KeyCatalog.VkA }), "左 Ctrl → Lctrl");
+            Assert.Equal("Rctrl+a", HotkeyText.Compose(new[] { KeyCatalog.VkRControl, KeyCatalog.VkA }), "右 Ctrl → Rctrl");
+            Assert.Equal("Lalt+Rshift+f1",
+                HotkeyText.Compose(new[] { KeyCatalog.VkLMenu, KeyCatalog.VkRShift, KeyCatalog.VkF1 }),
+                "左右 Alt/Shift 同样原样保留");
 
-            // 真要只认左侧，用户可以在文本框里手写 —— 解析器支持，而录制不做这个假设。
-            Assert.True(HotkeyParser.TryParse("Lctrl+a", TriggerMode.All, true, false, 3000, out var spec, out _),
-                "手写 Lctrl 仍应可解析");
-            Assert.SequenceEqual(new[] { KeyCatalog.VkLControl, KeyCatalog.VkA }, spec!.RequiredKeys!,
-                "手写的左右区分写法必须原样保留");
+            // 想让两侧都算：把文本里的 Rctrl 手改成 ctrl —— 解析器认通用写法，匹配时两侧都成立。
+            Assert.True(HotkeyParser.TryParse("ctrl+a", TriggerMode.All, true, false, 3000, out var generic, out _),
+                "手写通用写法仍应可解析");
+            Assert.SequenceEqual(new[] { KeyCatalog.VkControl, KeyCatalog.VkA }, generic!.RequiredKeys!,
+                "通用写法保持通用（匹配两侧）");
+
+            Assert.True(HotkeyParser.TryParse("Rctrl+a", TriggerMode.All, true, false, 3000, out var sided, out _),
+                "手写左右区分写法仍应可解析");
+            Assert.SequenceEqual(new[] { KeyCatalog.VkRControl, KeyCatalog.VkA }, sided!.RequiredKeys!,
+                "左右区分写法必须原样保留");
         });
 
         yield return new TestCase("热键文本：顺序触发的普通键保持按下顺序（这决定宏怎么触发）", () =>
@@ -50,8 +57,8 @@ internal static class HotkeyTextTests
 
         yield return new TestCase("热键文本：重复键保留（顺序触发要它；全按触发在解析时天然折叠）", () =>
         {
-            Assert.Equal("ctrl+t+t", HotkeyText.Compose(new[] { KeyCatalog.VkLControl, KeyT, KeyT }),
-                "录到什么就是什么：copilot+p+n+p 这类顺序宏去掉重复之后就再也触发不了了");
+            Assert.Equal("Lctrl+t+t", HotkeyText.Compose(new[] { KeyCatalog.VkLControl, KeyT, KeyT }),
+                "录到什么就是什么（左右与重复都保留）");
 
             // 全按触发不会因此出错：同一个键出现多次，解析时折叠成一组键（顺序触发的步骤则保留重复）。
             Assert.True(HotkeyParser.TryParse("ctrl+t+t", TriggerMode.All, partialMatch: true, swallowTriggerKey: false,
@@ -96,14 +103,14 @@ internal static class HotkeyTextTests
             }
         });
 
-        yield return new TestCase("热键文本：左右区分的输入往返后落到通用修饰键（折叠是有意的，不是丢失）", () =>
+        yield return new TestCase("热键文本：左右区分的输入往返后仍是左 Alt（0.2.1：录制不再折叠）", () =>
         {
             string text = HotkeyText.Compose(new[] { KeyCatalog.VkLMenu, KeyCatalog.VkF1 });
-            Assert.Equal("alt+f1", text, "左 Alt 应折叠成 alt");
+            Assert.Equal("Lalt+f1", text, "左 Alt 应当原样写成 Lalt");
 
             Assert.True(HotkeyParser.TryParse(text, TriggerMode.All, true, false, 3000, out var spec, out _), "应可解析");
-            Assert.SequenceEqual(new[] { KeyCatalog.VkMenu, KeyCatalog.VkF1 }, spec!.RequiredKeys!,
-                "往返后是通用修饰键（匹配两侧），而不是左 Alt");
+            Assert.SequenceEqual(new[] { KeyCatalog.VkLMenu, KeyCatalog.VkF1 }, spec!.RequiredKeys!,
+                "往返后仍是左 Alt（只认左侧），而不是通用修饰键");
         });
 
         yield return new TestCase("热键文本：空输入得到空串（界面据此提示\"还没录到热键\"）", () =>
