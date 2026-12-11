@@ -1506,6 +1506,21 @@ internal static class LayoutCheck
                                        $"而该行最高的控件只需要 {tallest}px —— 这一行会留出大片空白");
                     }
                 }
+
+                // 诊断（只打印、不算违规）：AutoScroll 网格的"内容高度 vs 可视高度 + 滚动条"。
+                // 专门用来暴露"内容比可视区高、却因为行高被算少而连滚动条都没出现"的那一类 ——
+                // 实测症状是最后一行被挤掉一半且滚不上来（那一行文字换行成了三行，行高却按单行报）。
+                if (grid is ScrollableControl { AutoScroll: true })
+                {
+                    int contentHeight = grid.Padding.Vertical;
+                    foreach (int height in heights) contentHeight += height;
+
+                    bool reachable = contentHeight <= grid.ClientSize.Height || grid.VerticalScroll.Visible;
+
+                    Console.WriteLine($"  [INFO] {Describe(grid)} 内容 {contentHeight}px / 可视 {grid.ClientSize.Height}px，" +
+                                      $"纵向滚动条：{(grid.VerticalScroll.Visible ? "有" : "无")}" +
+                                      (reachable ? "" : "  ← 内容超出且无滚动条，最后几行滚不到！"));
+                }
             }
 
             // 控件自己的高度装不下它的文字 —— 这正是"有一行字没有修正过来"那次漏掉的一类：

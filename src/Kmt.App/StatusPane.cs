@@ -67,8 +67,15 @@ internal sealed class StatusPane : UserControl
     /// <summary>日志占用上限（MB，0 = 不按占用清理）。与「保留天数」并存，任一条超限即清理。</summary>
     private readonly NumericUpDown _logMaxMB = new() { Minimum = 0, Maximum = 20480, Width = 70 };
 
-    /// <summary>只读：日志占用与上次清理结果（界面那份本地扫描，引擎那份从 status 带出来）。</summary>
-    private readonly Label _logUsage = new() { AutoSize = true, ForeColor = Theme.Muted, Text = "日志占用 —" };
+    /// <summary>
+    /// 只读：日志占用（界面那份本地扫描，引擎那份从 status 带出来）。
+    ///
+    /// **AutoSize = false** 是刻意的：AutoSize 的标签在 TableLayoutPanel 里会按"不换行"的宽度报出单行高度，
+    /// 而实际渲染时被父容器宽度挤成多行 —— 行高被算少，下面的行就被顶出可视区，而且因为"总高度算得下"
+    /// 连滚动条都不出现（实测：这一行三行文字，把「前台探测间隔」压掉一半且滚不上来）。
+    /// 所以这里自己按真实排版量高度（见 <see cref="SetLogUsageText"/>），窗口窄时行高会如实变高、滚动条也会出现。
+    /// </summary>
+    private readonly Label _logUsage = new() { AutoSize = false, ForeColor = Theme.Muted, Text = "日志占用 —" };
     private readonly NumericUpDown _traceKeys = new() { Minimum = 0, Maximum = 10000, Width = 70 };
     private readonly NumericUpDown _traceRaw = new() { Minimum = 0, Maximum = 10000, Width = 70 };
     private readonly NumericUpDown _pollMs = new() { Minimum = 100, Maximum = 5000, Increment = 50, Width = 80 };
@@ -77,6 +84,9 @@ internal sealed class StatusPane : UserControl
 
     /// <summary>分界在 <see cref="OnHandleCreated"/> 里调；句柄可能在建它之前就被创建，所以必须可空。</summary>
     private readonly SplitContainer? _split;
+
+    /// <summary>「高级 / 诊断」的网格（日志占用那一行要按它的实际宽度量高度）。</summary>
+    private readonly TableLayoutPanel? _advancedGrid;
     private bool _binding;
 
     public StatusPane(ConfigDraft draft)
@@ -126,6 +136,10 @@ internal sealed class StatusPane : UserControl
         AddAdvanced(advancedGrid, "日志保留天数（0 = 不按天数清理）", _retainDays);
         AddAdvanced(advancedGrid, "日志占用上限 (MB，0 = 不按占用清理)", _logMaxMB);
         AddAdvanced(advancedGrid, _logUsage);
+
+        _advancedGrid = advancedGrid;
+        _logUsage.Height = TextRenderer.MeasureText("国Ag", _logUsage.Font).Height;
+        _advancedGrid.SizeChanged += (_, _) => SetLogUsageText(_logUsage.Text);
         AddAdvanced(advancedGrid, "记录按键条数", _traceKeys);
         AddAdvanced(advancedGrid, "记录 Raw 条数", _traceRaw);
         AddAdvanced(advancedGrid, "前台探测间隔(ms)", _pollMs);
@@ -542,15 +556,21 @@ internal sealed class StatusPane : UserControl
         RefreshLogUsage();
     }
 
-    /// <summary>刷新那行只读的「日志占用 / 上次清理」（引擎那份来自 status，界面那份本地扫描）。</summary>
+    /// <summary>
+    /// 刷新那行只读的「日志占用」（引擎那份来自 status，界面那份本地扫描），并把上次清理的细节放进 tooltip。
+    ///
+    /// 正文只留一行短的：这行在「高级 / 诊断」里最容易把下方几行挤出去，而清理细节（时间/个数/释放字节）
+    /// 属于"要的时候才看"，放 tooltip 更合适。
+    /// </summary>
     private void RefreshLogUsage()
     {
         AppLogUsage mine = AppLog.Usage;
         string mineText = $"{LogCleanupPlanner.FormatBytes(mine.Bytes)} / {mine.Files} 个";
-
         string engineText = State is null
             ? "—"
             : $"{LogCleanupPlanner.FormatBytes(State.LogBytes)} / {State.LogFiles} 个";
+
+        SetLogUsageText($"日志占用：引擎 {engineText} · 界面 {mineText}");
 
         string lastMine = mine.LastCleanupAt is { } at
             ? $"{at.LocalDateTime:MM-dd HH:mm} 删 {mine.LastDeleted} 个、释放 {LogCleanupPlanner.FormatBytes(mine.LastFreed)}"
@@ -562,7 +582,27 @@ internal sealed class StatusPane : UserControl
               $"释放 {LogCleanupPlanner.FormatBytes(State.LogLastCleanupFreedBytes)}"
             : "尚无记录";
 
-        _logUsage.Text = $"日志占用：引擎 {engineText} · 界面 {mineText} · 上次清理：引擎 {lastEngine} / 界面 {lastMine}";
+        _tips.SetToolTip(_logUsage,
+            $"上次清理：引擎 {lastEngine}；界面 {lastMine}\n" +
+            "引擎只清 engine-*.log、界面只清 app-*.log，共用一个阈值；清理在后台进行，这里每秒刷新一次。");
+    }
+
+    /// <summary>
+    /// 设置日志占用那行的文字，并**按真实排版**（含换行）把行高定下来。
+    /// 不能交给 AutoSize：见 <see cref="_logUsage"/> 的注释（单行高度被报成三行文字，把下面几行顶出可视区）。
+    /// </summary>
+    private void SetLogUsageText(string text)
+    {
+        int lineHeight = TextRenderer.MeasureText("国Ag", _logUsage.Font).Height;
+        int width = Math.Max(120, (_advancedGrid?.ClientSize.Width ?? 360) - 16);
+
+        Size measured = TextRenderer.MeasureText(text, _logUsage.Font, new Size(width, 0),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+
+        _logUsage.Text = text;
+        _logUsage.Height = Math.Max(lineHeight, Math.Min(measured.Height, lineHeight * 4));
+
+        _advancedGrid?.PerformLayout();
     }
 
     /// <summary>
