@@ -106,7 +106,9 @@ public static class ConfigDiff
             s.ForegroundPollMs.ToString(), $"{s.ForegroundPollMs} 毫秒");
         map["settings:logVerbose"] = new Entry("settings", "全局设置 / 详细日志", s.LogVerbose.ToString(), null);
         map["settings:logRetainDays"] = new Entry("settings", "全局设置 / 日志保留天数",
-            s.LogRetainDays.ToString(), $"{s.LogRetainDays} 天");
+            s.LogRetainDays.ToString(), s.LogRetainDays == 0 ? "不按天数清理" : $"{s.LogRetainDays} 天");
+        map["settings:logMaxMB"] = new Entry("settings", "全局设置 / 日志占用上限",
+            s.LogMaxMB.ToString(), s.LogMaxMB == 0 ? "不按占用清理" : $"{s.LogMaxMB} MB");
         map["settings:logTriggers"] = new Entry("settings", "全局设置 / 记录每次触发",
             s.LogTriggers.ToString(), null);
         map["settings:traceKeyCount"] = new Entry("settings", "全局设置 / 记录按键原始键码条数",

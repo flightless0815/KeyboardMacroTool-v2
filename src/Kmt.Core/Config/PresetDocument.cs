@@ -120,7 +120,14 @@ public sealed class SettingsEntry
 
     [JsonPropertyName("logVerbose")] public bool LogVerbose { get; set; }
 
-    [JsonPropertyName("logRetainDays")] public int LogRetainDays { get; set; } = 14;
+    /// <summary>
+    /// 日志保留天数（0 = 不按天数清理）。两条清理策略并存：这条管"时长"，
+    /// <see cref="LogMaxMB"/> 管"占用"，任一超限即清理，0 表示关掉该条。
+    /// </summary>
+    [JsonPropertyName("logRetainDays")] public int LogRetainDays { get; set; } = Diagnostics.LogCleanupPolicy.DefaultRetainDays;
+
+    /// <summary>日志占用上限（MB，0 = 不按占用清理）。引擎与界面各清自己的文件，共用这一个阈值。</summary>
+    [JsonPropertyName("logMaxMB")] public int LogMaxMB { get; set; } = Diagnostics.LogCleanupPolicy.DefaultMaxMB;
 
     [JsonPropertyName("logTriggers")] public bool LogTriggers { get; set; } = true;
 

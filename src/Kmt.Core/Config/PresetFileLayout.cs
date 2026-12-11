@@ -177,4 +177,51 @@ public static class PresetFileLayout
 
         return true;
     }
+
+    /// <summary>
+    /// 只从 <c>engine.json</c> 的文本里取出 <c>settings</c> 段（0.2.1）。
+    ///
+    /// 用途：界面启动时要在**连上引擎之前**就知道日志清理策略（引擎没跑时也得按用户的设置清理），
+    /// 而界面又不该持有配置权威。所以这里只做"读一段 JSON"的事：不归一化整份文档、不迁移、不落盘，
+    /// 取不到就返回 false，由调用方落回默认值。写配置依然只有引擎一条路（走 IPC）。
+    /// </summary>
+    public static bool TryReadSettings(string json, out SettingsEntry settings)
+    {
+        settings = new SettingsEntry();
+        if (string.IsNullOrWhiteSpace(json)) return false;
+
+        try
+        {
+            using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(json, new System.Text.Json.JsonDocumentOptions
+            {
+                CommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            if (!document.RootElement.TryGetProperty("settings", out System.Text.Json.JsonElement element)) return false;
+            if (element.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+
+            SettingsEntry? parsed = System.Text.Json.JsonSerializer.Deserialize<SettingsEntry>(element, SettingsOptions);
+            if (parsed is null) return false;
+
+            settings = parsed;
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions SettingsOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
 }

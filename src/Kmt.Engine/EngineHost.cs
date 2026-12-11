@@ -299,7 +299,12 @@ public sealed class EngineHost : IDisposable, IIpcEngine
             _catalog?.Plugins.Count ?? 0,
             _catalog?.FailedPluginCount ?? 0,
             _pluginHost?.PluginsDirectory ?? _options.PluginsDirectory ?? PluginHost.DefaultDirectory,
-            _macrosActive);
+            _macrosActive,
+            status.LogFiles,
+            status.LogBytes,
+            status.LogLastCleanupAt,
+            status.LogLastCleanupDeleted,
+            status.LogLastCleanupFreedBytes);
     }
 
     /// <summary>
@@ -837,9 +842,21 @@ public sealed class EngineHost : IDisposable, IIpcEngine
 
         _logTriggers = after.LogTriggers;
 
+        // 日志清理策略（0.2.1）：两条都**立即生效**并当场清一次。
+        // 旧实现把"保留天数"列进"下次启动才生效"的提示，可它其实早就即时生效了 —— 那是句假话，
+        // 会让人以为改了没用、于是反复改/重启。
+        if (before is null || before.LogRetainDays != after.LogRetainDays || before.LogMaxMB != after.LogMaxMB)
+        {
+            LogUsage usage = _log?.ApplyPolicy(after.LogRetainDays, after.LogMaxMB)
+                ?? new LogUsage(0, 0, null, 0, 0, 0);
+            _log?.Event("SETTINGS_APPLIED",
+                $"日志清理策略改为 {(_log?.Policy.Describe() ?? "?")}（立即生效）" +
+                $"：删除 {usage.LastDeleted} 个文件，释放 {Kmt.Core.Diagnostics.LogCleanupPlanner.FormatBytes(usage.LastFreed)}，" +
+                $"剩余 {usage.Files} 个 / {Kmt.Core.Diagnostics.LogCleanupPlanner.FormatBytes(usage.Bytes)}");
+        }
+
         var needsRestart = new List<string>();
         if (before is null || before.LogVerbose != after.LogVerbose) needsRestart.Add("日志详细度");
-        if (before is null || before.LogRetainDays != after.LogRetainDays) needsRestart.Add($"日志保留天数（{after.LogRetainDays} 天）");
         if (before is null || before.TraceKeyCount != after.TraceKeyCount) needsRestart.Add($"按键追踪条数（{after.TraceKeyCount}）");
         if (before is null || before.TraceRawCount != after.TraceRawCount) needsRestart.Add($"Raw Input 追踪条数（{after.TraceRawCount}）");
 
@@ -949,7 +966,7 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         Directory.CreateDirectory(_options.ConfigDirectory);
         _statusPath = Path.Combine(_options.ConfigDirectory, _options.StatusFileName);
 
-        _log = new EngineLog(LogDirectory, "engine", retainDays: 14, mirrorToConsole: _options.Verbose);
+        _log = new EngineLog(LogDirectory, "engine", mirrorToConsole: _options.Verbose);
         _log.Event("ENGINE_START", $"实例 {_options.Profile} 启动，进程 {Environment.ProcessId}，配置目录 {_options.ConfigDirectory}");
 
         _store = new ConfigStore(_options.ConfigDirectory);
@@ -964,7 +981,14 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         StartActionExecutor();   // 执行器要读配置里的超时与熔断阈值，因此必须在配置之后
 
         // S8：日志保留天数改成配置说了算（0.1.5 硬编码 14 天，UI 里的设置是个假开关）。
-        if (_config is not null) _log.RetainDays = _config.Document.Settings.LogRetainDays;
+        // 0.2.1：再加"按占用"一条策略，并且**加载完就立刻清一次**（不必等到下一次写日志）。
+        if (_config is not null)
+        {
+            LogUsage usage = _log.ApplyPolicy(_config.Document.Settings.LogRetainDays,
+                _config.Document.Settings.LogMaxMB);
+            _log.Event("LOG_POLICY", $"日志清理策略：{_log.Policy.Describe()}；当前 " +
+                $"{usage.Files} 个文件 / {Kmt.Core.Diagnostics.LogCleanupPlanner.FormatBytes(usage.Bytes)}");
+        }
 
         if (_options.NoHook)
         {
@@ -2245,6 +2269,14 @@ public sealed class EngineHost : IDisposable, IIpcEngine
         snapshot.PluginCount = catalog.Plugins.Count(plugin => plugin.Loaded);
         snapshot.PluginFailureCount = catalog.FailedPluginCount;
         snapshot.PluginsDirectory = catalog.PluginsDirectory;
+
+        // 日志清理的即时状态（0.2.1）：界面那行「日志占用 / 上次清理」就靠这几个字段。
+        LogUsage usage = _log?.Usage ?? new LogUsage(0, 0, null, 0, 0, 0);
+        snapshot.LogFiles = usage.Files;
+        snapshot.LogBytes = usage.Bytes;
+        snapshot.LogLastCleanupAt = usage.LastCleanupAt?.ToString("o");
+        snapshot.LogLastCleanupDeleted = usage.LastDeleted;
+        snapshot.LogLastCleanupFreedBytes = usage.LastFreed;
         return snapshot;
     }
 

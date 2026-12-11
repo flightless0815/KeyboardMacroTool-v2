@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows.Forms;
 using Kmt.Contracts;
 using Kmt.Core.Config;
+using Kmt.Core.Diagnostics;
 
 namespace Kmt.App;
 
@@ -61,7 +62,13 @@ internal sealed class StatusPane : UserControl
 
     /// <summary>清理旧版本残留（v1 的 KeyboardMacroTool、挂机时代的 KmtEngineSoak、指向旧副本的条目）。</summary>
     private readonly Button _cleanAutostart = new() { Text = "清理旧版本自启动残留…", AutoSize = true };
-    private readonly NumericUpDown _retainDays = new() { Minimum = 1, Maximum = 365, Width = 70 };
+    private readonly NumericUpDown _retainDays = new() { Minimum = 0, Maximum = 3650, Width = 70 };
+
+    /// <summary>日志占用上限（MB，0 = 不按占用清理）。与「保留天数」并存，任一条超限即清理。</summary>
+    private readonly NumericUpDown _logMaxMB = new() { Minimum = 0, Maximum = 20480, Width = 70 };
+
+    /// <summary>只读：日志占用与上次清理结果（界面那份本地扫描，引擎那份从 status 带出来）。</summary>
+    private readonly Label _logUsage = new() { AutoSize = true, ForeColor = Theme.Muted, Text = "日志占用 —" };
     private readonly NumericUpDown _traceKeys = new() { Minimum = 0, Maximum = 10000, Width = 70 };
     private readonly NumericUpDown _traceRaw = new() { Minimum = 0, Maximum = 10000, Width = 70 };
     private readonly NumericUpDown _pollMs = new() { Minimum = 100, Maximum = 5000, Increment = 50, Width = 80 };
@@ -116,7 +123,9 @@ internal sealed class StatusPane : UserControl
         AddAdvanced(advancedGrid, _autostart);
         AddAdvanced(advancedGrid, _autostartHint);
         AddAdvanced(advancedGrid, _cleanAutostart);
-        AddAdvanced(advancedGrid, "日志保留天数", _retainDays);
+        AddAdvanced(advancedGrid, "日志保留天数（0 = 不按天数清理）", _retainDays);
+        AddAdvanced(advancedGrid, "日志占用上限 (MB，0 = 不按占用清理)", _logMaxMB);
+        AddAdvanced(advancedGrid, _logUsage);
         AddAdvanced(advancedGrid, "记录按键条数", _traceKeys);
         AddAdvanced(advancedGrid, "记录 Raw 条数", _traceRaw);
         AddAdvanced(advancedGrid, "前台探测间隔(ms)", _pollMs);
@@ -141,6 +150,14 @@ internal sealed class StatusPane : UserControl
 
         _tips.SetToolTip(_revision, "引擎配置修订号。保存成功会 +1；与界面基线不一致说明配置被别的客户端改过。");
         _tips.SetToolTip(_pollMs, "引擎多久核对一次前台窗口（100–5000 毫秒）。按键时另有一次即时核对，所以这个值只影响状态跟上的速度。");
+        _tips.SetToolTip(_retainDays,
+            "按天数清理：早于「今天 − N 天」的非当天日志文件会被删掉。0 = 不按天数清理。\n" +
+            "与「日志占用上限」并存，任一条超限就清理。改完立即生效，最迟 30 秒内清理一次。");
+        _tips.SetToolTip(_logMaxMB,
+            "按占用清理：本进程独自的配额（引擎清 engine-*.log，界面清 app-*.log，共用这个阈值）。\n" +
+            "0 = 不按占用清理。只删非当天的文件——当天那份正在写，永不删；它自己就超限时只在日志里记一条警告。");
+        _tips.SetToolTip(_logUsage,
+            "「上次清理」是各进程最近一次清理的结果。清理在后台进行，界面这份每秒刷新一次。");
 
         _includeTriggers.CheckedChanged += (_, _) => RebuildEvents();
         _openLogs.Click += (_, _) => OpenLogDirectory();
@@ -155,6 +172,7 @@ internal sealed class StatusPane : UserControl
         _cleanAutostart.Click += (_, _) => CleanLegacyAutostart();
 
         _retainDays.ValueChanged += (_, _) => EditSettings(s => s.LogRetainDays = (int)_retainDays.Value);
+        _logMaxMB.ValueChanged += (_, _) => EditSettings(s => s.LogMaxMB = (int)_logMaxMB.Value);
         _traceKeys.ValueChanged += (_, _) => EditSettings(s => s.TraceKeyCount = (int)_traceKeys.Value);
         _traceRaw.ValueChanged += (_, _) => EditSettings(s => s.TraceRawCount = (int)_traceRaw.Value);
         _pollMs.ValueChanged += (_, _) => EditSettings(s => s.ForegroundPollMs = (int)_pollMs.Value);
@@ -308,6 +326,9 @@ internal sealed class StatusPane : UserControl
         }
 
         _tips.SetToolTip(_connection, ConnectionError ?? "");
+
+        // 日志占用 / 上次清理：引擎那份随状态更新，界面那份每秒也可能变（后台清理）。
+        RefreshLogUsage();
     }
 
     /// <summary>引擎可执行文件路径（由主窗体填：界面自己启动引擎用的就是它）。</summary>
@@ -485,6 +506,7 @@ internal sealed class StatusPane : UserControl
             _logVerbose.Checked = settings.LogVerbose;
             _logTriggers.Checked = settings.LogTriggers;
             _retainDays.Value = Math.Clamp(settings.LogRetainDays, (int)_retainDays.Minimum, (int)_retainDays.Maximum);
+            _logMaxMB.Value = Math.Clamp(settings.LogMaxMB, (int)_logMaxMB.Minimum, (int)_logMaxMB.Maximum);
             _traceKeys.Value = Math.Clamp(settings.TraceKeyCount, (int)_traceKeys.Minimum, (int)_traceKeys.Maximum);
             _traceRaw.Value = Math.Clamp(settings.TraceRawCount, (int)_traceRaw.Minimum, (int)_traceRaw.Maximum);
             _pollMs.Value = Math.Clamp(settings.ForegroundPollMs, (int)_pollMs.Minimum, (int)_pollMs.Maximum);
@@ -496,12 +518,51 @@ internal sealed class StatusPane : UserControl
 
         // 自启动不属于配置：它的状态以**注册表实际值**为准（每次绑定都重读，不缓存）。
         RefreshAutostart();
+
+        // 绑定完就把日志占用行刷一遍：刚连上引擎时状态还没到，这行也要有内容（不能是空白标签）。
+        RefreshLogUsage();
     }
 
     private void EditSettings(Action<SettingsEntry> edit)
     {
         if (_binding || !_draft.Loaded) return;
         _draft.Edit(document => edit(document.Settings));
+        SyncLogPolicy();
+    }
+
+    /// <summary>
+    /// 日志清理策略在界面这一侧的即时生效（0.2.1）：界面只清自己那份 app-*.log，
+    /// 引擎那份由引擎在它那边应用（保存提交后引擎会当场清一次）。这里先按草稿值同步，
+    /// 让用户改完"马上"看到占用数字变化，而不用等保存。
+    /// </summary>
+    private void SyncLogPolicy()
+    {
+        SettingsEntry settings = _draft.Document.Settings;
+        AppLog.ApplyPolicy(LogCleanupPolicy.FromSettings(settings.LogRetainDays, settings.LogMaxMB));
+        RefreshLogUsage();
+    }
+
+    /// <summary>刷新那行只读的「日志占用 / 上次清理」（引擎那份来自 status，界面那份本地扫描）。</summary>
+    private void RefreshLogUsage()
+    {
+        AppLogUsage mine = AppLog.Usage;
+        string mineText = $"{LogCleanupPlanner.FormatBytes(mine.Bytes)} / {mine.Files} 个";
+
+        string engineText = State is null
+            ? "—"
+            : $"{LogCleanupPlanner.FormatBytes(State.LogBytes)} / {State.LogFiles} 个";
+
+        string lastMine = mine.LastCleanupAt is { } at
+            ? $"{at.LocalDateTime:MM-dd HH:mm} 删 {mine.LastDeleted} 个、释放 {LogCleanupPlanner.FormatBytes(mine.LastFreed)}"
+            : "尚无记录";
+
+        string lastEngine = State?.LogLastCleanupAt is { Length: > 0 } iso &&
+                            DateTimeOffset.TryParse(iso, out DateTimeOffset engineAt)
+            ? $"{engineAt.LocalDateTime:MM-dd HH:mm} 删 {State.LogLastCleanupDeleted} 个、" +
+              $"释放 {LogCleanupPlanner.FormatBytes(State.LogLastCleanupFreedBytes)}"
+            : "尚无记录";
+
+        _logUsage.Text = $"日志占用：引擎 {engineText} · 界面 {mineText} · 上次清理：引擎 {lastEngine} / 界面 {lastMine}";
     }
 
     /// <summary>

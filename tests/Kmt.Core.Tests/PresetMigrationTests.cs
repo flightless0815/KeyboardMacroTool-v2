@@ -39,7 +39,8 @@ internal static class PresetMigrationTests
 
             Assert.Equal(ConfigMigration.DefaultPresetId, v3.Settings.ActivePresetId!, "当前顶层预设默认指向迁移出的那一个");
             Assert.Equal(300, v3.Settings.ForegroundPollMs, "前台轮询默认 300 毫秒");
-            Assert.Equal(14, v3.Settings.LogRetainDays, "日志保留默认 14 天");
+            Assert.Equal(7, v3.Settings.LogRetainDays, "日志保留默认 7 天（0.2.1 从 14 收敛；0 = 不按天数清理）");
+            Assert.Equal(20, v3.Settings.LogMaxMB, "日志占用上限默认 20 MB（0 = 不按占用清理）");
             Assert.True(v3.Settings.LogTriggers, "默认记录每次触发");
             Assert.Equal("test/migration", v3.Generator!, "generator 透传");
         });
@@ -282,14 +283,14 @@ internal static class PresetMigrationTests
             var document = new PresetDocument
             {
                 Presets = { new PresetEntry { Id = "pA", Name = "A", Apps = { new AppSetEntry { Id = "a1", IsDefault = true } } } },
-                Settings = new SettingsEntry { ActivePresetId = "不存在的 id", ForegroundPollMs = 10, LogRetainDays = 0, TraceKeyCount = -5 },
+                Settings = new SettingsEntry { ActivePresetId = "不存在的 id", ForegroundPollMs = 10, LogRetainDays = -3, TraceKeyCount = -5 },
             };
 
             List<string> warnings = PresetNormalizer.Normalize(document);
 
             Assert.Equal("pA", document.Settings.ActivePresetId!, "不存在的当前预设应回落到第一个");
             Assert.Equal(PresetNormalizer.MinForegroundPollMs, document.Settings.ForegroundPollMs, "轮询间隔过小应被抬到下限");
-            Assert.Equal(14, document.Settings.LogRetainDays, "保留天数非法应回到默认");
+            Assert.Equal(7, document.Settings.LogRetainDays, "保留天数非法（负数）应回到默认 7 天");
             Assert.Equal(0, document.Settings.TraceKeyCount, "负数记录条数应归零");
             Assert.True(warnings.Count >= 3, "每一处修正都要有警告");
         });

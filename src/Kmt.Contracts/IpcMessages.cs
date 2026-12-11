@@ -98,7 +98,14 @@ public sealed record StateMessage(
     [property: JsonPropertyName("pluginCount")] int PluginCount = 0,
     [property: JsonPropertyName("pluginFailureCount")] int PluginFailureCount = 0,
     [property: JsonPropertyName("pluginsDirectory")] string? PluginsDirectory = null,
-    [property: JsonPropertyName("macrosActive")] bool MacrosActive = true) : IpcMessage
+    [property: JsonPropertyName("macrosActive")] bool MacrosActive = true,
+    // 日志清理的只读状态（0.2.1 本地增量）：引擎**只报自己那份** engine-*.log 的占用与上次清理结果；
+    // 界面自己那份由界面本地扫描。协议版本不动 —— 这些是新增的可选字段，老客户端不看即可。
+    [property: JsonPropertyName("logFiles")] int LogFiles = 0,
+    [property: JsonPropertyName("logBytes")] long LogBytes = 0,
+    [property: JsonPropertyName("logLastCleanupAt")] string? LogLastCleanupAt = null,
+    [property: JsonPropertyName("logLastCleanupDeleted")] int LogLastCleanupDeleted = 0,
+    [property: JsonPropertyName("logLastCleanupFreedBytes")] long LogLastCleanupFreedBytes = 0) : IpcMessage
 {
     public override string Type => IpcMessageTypes.State;
 }

@@ -164,6 +164,10 @@ Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 
 3. `logs\app-*.log`：界面相关的报错（一定带堆栈）；
 4. `status.json`：触发次数、钩子状态、动作/插件计数（能看出"根本没触发"还是"触发了但没执行"）。
 
+> 日志会自动清理（默认保留 7 天、每个进程最多 20 MB，改的是配置目录里 `engine.json` 的
+> `settings.logRetainDays` / `settings.logMaxMB`，`0` 表示关掉该项）。所以**过久以前的问题不会有日志**——
+> 遇到偶发问题请尽快把上面四样发回来。
+
 ---
 
 ## 十、包里还有什么

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Kmt.Core.Diagnostics;
 
 namespace Kmt.Infrastructure.Diagnostics;
 
@@ -12,9 +13,20 @@ public enum LogLevel
 }
 
 /// <summary>
+/// 一次清理的结果（只读快照）。引擎把它灌进 status、界面据此显示"上次清理删了几个、释放多少"。
+/// </summary>
+public sealed record LogUsage(
+    int Files,
+    long Bytes,
+    DateTimeOffset? LastCleanupAt,
+    int LastDeleted,
+    long LastFreed,
+    int FailedDeletes);
+
+/// <summary>
 /// 滚动文件日志。写入方（含钩子线程）只入队，落盘由后台线程负责，
 /// 因此"钩子线程绝不碰 IO"这条约定在实现上是被强制的。
-/// 文件按天滚动：engine-yyyyMMdd.log，并清理超过保留期的旧文件。
+/// 文件按天滚动：engine-yyyyMMdd.log，并按策略清理旧文件（按天 + 按占用，0.2.1）。
 /// </summary>
 public sealed class EngineLog : IDisposable
 {
@@ -22,16 +34,39 @@ public sealed class EngineLog : IDisposable
     private readonly string _directory;
     private readonly string _prefix;
     private int _retainDays;
+    private long _maxBytes;
 
     /// <summary>
-    /// 日志保留天数（0.2.0 S8）。0.1.5 把它在构造时硬编码成 14，UI 里改 <c>settings.logRetainDays</c>
-    /// 提示"需重启生效"、却永远不生效。现在配置加载完成后会把它写回来，下次清理即按新值执行。
+    /// 日志保留天数（0.2.0 S8；0.2.1 起允许 0 = 不按天数清理，且**立即生效**）。
+    /// 0.1.5 把它在构造时硬编码成 14，UI 里改 <c>settings.logRetainDays</c> 提示"需重启生效"、却永远不生效。
     /// </summary>
     public int RetainDays
     {
         get => Volatile.Read(ref _retainDays);
-        set => Volatile.Write(ref _retainDays, Math.Clamp(value, 1, 3650));
+        set => Volatile.Write(ref _retainDays, LogCleanupPolicy.ClampRetainDays(value));
     }
+
+    /// <summary>日志占用上限（字节，0 = 不按占用清理）。0.2.1 新增：与保留天数并存，任一超限即清理。</summary>
+    public long MaxBytes
+    {
+        get => Interlocked.Read(ref _maxBytes);
+        set => Interlocked.Exchange(ref _maxBytes,
+            Math.Clamp(value, 0, LogCleanupPolicy.ToBytes(LogCleanupPolicy.MaxMaxMB)));
+    }
+
+    /// <summary>当前策略（按天 + 按占用）。</summary>
+    public LogCleanupPolicy Policy => new(RetainDays, MaxBytes);
+
+    private LogUsage _usage = new(0, 0, null, 0, 0, 0);
+
+    /// <summary>最近一次清理的结果与本前缀当前的占用。</summary>
+    public LogUsage Usage => Volatile.Read(ref _usage);
+
+    private readonly object _cleanupGate = new();
+
+    /// <summary>"当天文件自己就超上限"这条 WARN 每天最多一条（否则 30 秒一次会刷屏）。</summary>
+    private DateOnly _capWarnDate = DateOnly.MinValue;
+
     private readonly Thread _worker;
     private readonly ManualResetEventSlim _signal = new(false);
     private readonly CancellationTokenSource _stop = new();
@@ -53,11 +88,14 @@ public sealed class EngineLog : IDisposable
     /// <summary>当前排队行的估算总字节数（入队加、出队减）。</summary>
     private long _queuedBytes;
 
-    public EngineLog(string directory, string prefix = "engine", int retainDays = 14, bool mirrorToConsole = false)
+    public EngineLog(string directory, string prefix = "engine",
+        int retainDays = LogCleanupPolicy.DefaultRetainDays, bool mirrorToConsole = false,
+        int maxMB = LogCleanupPolicy.DefaultMaxMB)
     {
         _directory = directory;
         _prefix = prefix;
-        _retainDays = retainDays;
+        _retainDays = LogCleanupPolicy.ClampRetainDays(retainDays);
+        _maxBytes = LogCleanupPolicy.ToBytes(maxMB);
         _mirrorToConsole = mirrorToConsole;
 
         Directory.CreateDirectory(directory);
@@ -129,6 +167,7 @@ public sealed class EngineLog : IDisposable
     private void WorkerLoop()
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        bool firstRound = true;
         while (!_stop.IsCancellationRequested)
         {
             // R4（0.2.0）：先 Reset 再排空，然后把等待改成无限 —— 排空期间到达的行会 Set 信号，
@@ -138,10 +177,13 @@ public sealed class EngineLog : IDisposable
 
             if (_stop.IsCancellationRequested) break;
 
-            if (stopwatch.ElapsedMilliseconds > 30_000)
+            // 启动先清一次（0.2.1）：否则"改了阈值却要等到下一次写入 + 30 秒"才动，
+            // 而用户刚开程序时正是最想看到结果的时候。
+            if (firstRound || stopwatch.ElapsedMilliseconds > 30_000)
             {
+                firstRound = false;
                 stopwatch.Restart();
-                CleanupOldFiles();
+                Cleanup();
             }
 
             _signal.Wait();
@@ -222,20 +264,127 @@ public sealed class EngineLog : IDisposable
         }
     }
 
-    private void CleanupOldFiles()
+    /// <summary>
+    /// 按策略清一次（0.2.1）：按天 + 按占用，两条都实现、同时生效，0 = 关掉该条。
+    ///
+    /// 判定本身在 <see cref="LogCleanupPlanner"/>（纯函数、可单测）；这里只做枚举、删除与记账。
+    /// **当天那份文件永不被删** —— 它正在被追加写，删了只会让日志当天从头再来、还可能在句柄上踩雷。
+    /// 单文件删除失败（被占用 / 无权限）只跳过并计数，不中断整轮（旧实现一处失败就终止后面全部）。
+    /// </summary>
+    public LogUsage Cleanup()
     {
-        try
+        lock (_cleanupGate)
         {
-            var cutoff = DateTime.Now.Date.AddDays(-_retainDays);
-            foreach (string file in Directory.EnumerateFiles(_directory, _prefix + "-*.log"))
+            DateTime now = DateTime.Now;
+            LogCleanupPolicy policy = Policy;
+
+            List<LogFileInfo> files;
+            try
             {
-                if (File.GetLastWriteTime(file) < cutoff) File.Delete(file);
+                files = EnumerateFiles(now);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("枚举日志文件失败: " + ex.Message);
+                return _usage;
+            }
+
+            LogCleanupPlan plan = LogCleanupPlanner.Plan(files, policy, now);
+            int deleted = 0;
+            int failed = 0;
+            long freed = 0;
+
+            foreach (LogFileInfo file in plan.Deletions)
+            {
+                try
+                {
+                    File.Delete(file.FullPath);
+                    deleted++;
+                    freed += Math.Max(0, file.Length);
+                }
+                catch (Exception)
+                {
+                    failed++;
+                }
+            }
+
+            int filesLeft = Math.Max(0, plan.FileCount - deleted);
+            long bytesLeft = Math.Max(0, plan.TotalBytes - freed);
+            var usage = new LogUsage(filesLeft, bytesLeft, DateTimeOffset.Now, deleted, freed, failed);
+            Volatile.Write(ref _usage, usage);
+
+            if (deleted > 0)
+            {
+                Event("LOG_CLEANUP",
+                    $"清理旧日志：删除 {deleted} 个文件，释放 {LogCleanupPlanner.FormatBytes(freed)}" +
+                    $"（策略：{policy.Describe()}；剩余 {filesLeft} 个 / {LogCleanupPlanner.FormatBytes(bytesLeft)}）");
+            }
+
+            if (failed > 0)
+            {
+                Warn($"清理旧日志：{failed} 个文件删不掉（被占用或无权限），已跳过（策略：{policy.Describe()}）");
+            }
+
+            if (policy.CleansBySize && bytesLeft > policy.MaxBytes)
+            {
+                var today = DateOnly.FromDateTime(now);
+                if (_capWarnDate != today)
+                {
+                    _capWarnDate = today;
+                    Warn($"日志占用 {LogCleanupPlanner.FormatBytes(bytesLeft)} 仍超过上限 " +
+                         $"{LogCleanupPlanner.FormatBytes(policy.MaxBytes)}：当天的文件不能删（正在写），明天滚动后自动清理");
+                }
+            }
+
+            return usage;
+        }
+    }
+
+    /// <summary>
+    /// 应用新策略并**立刻**清一次（配置重载时用）。返回值即清理结果，调用方可以写日志/刷状态。
+    /// </summary>
+    public LogUsage ApplyPolicy(int retainDays, int maxMB)
+    {
+        RetainDays = retainDays;
+        MaxBytes = LogCleanupPolicy.ToBytes(maxMB);
+        return Cleanup();
+    }
+
+    private List<LogFileInfo> EnumerateFiles(DateTime now)
+    {
+        var list = new List<LogFileInfo>();
+        var today = DateOnly.FromDateTime(now);
+
+        foreach (string path in Directory.EnumerateFiles(_directory, _prefix + "-*.log"))
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists) continue;
+
+                // "当天"按**文件名里的日期**判断（滚动是按天切文件，名字才是权威）；
+                // 名字不符合约定时退化成"最后写入时间是不是今天" —— 宁可少删，不可误删正在写的。
+                // 另外：写句柄当前挂在哪个文件上，那个文件永远算当天（跨午夜时它可能叫昨天）。
+                bool isToday = LogCleanupPlanner.TryParseDate(info.Name, _prefix, out DateOnly date)
+                    ? date == today
+                    : DateOnly.FromDateTime(info.LastWriteTime) == today;
+
+                if (!isToday && _writer is not null &&
+                    LogCleanupPlanner.TryParseDate(info.Name, _prefix, out DateOnly writerDate) &&
+                    writerDate == _writerDate)
+                {
+                    isToday = true;
+                }
+
+                list.Add(new LogFileInfo(info.FullName, info.LastWriteTime, info.Length, isToday));
+            }
+            catch (Exception)
+            {
+                // 单个文件读不到元数据就跳过，不因为它影响整轮清理
             }
         }
-        catch
-        {
-            // 清理失败不影响运行
-        }
+
+        return list;
     }
 
     public void Dispose()

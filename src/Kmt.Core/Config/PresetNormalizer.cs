@@ -147,10 +147,17 @@ public static class PresetNormalizer
             warnings.Add($"前台轮询间隔过大（上限 {MaxForegroundPollMs} 毫秒）：已修正");
         }
 
-        if (settings.LogRetainDays < 1)
+        // 日志清理（0.2.1）：两条策略并存，0 = 关掉该条，所以 0 是**合法值**，只有负数/超上限才修。
+        if (settings.LogRetainDays < 0 || settings.LogRetainDays > Diagnostics.LogCleanupPolicy.MaxRetainDays)
         {
-            settings.LogRetainDays = 14;
-            warnings.Add("日志保留天数非法：已改回默认 14 天");
+            settings.LogRetainDays = Diagnostics.LogCleanupPolicy.DefaultRetainDays;
+            warnings.Add($"日志保留天数非法：已改回默认 {Diagnostics.LogCleanupPolicy.DefaultRetainDays} 天");
+        }
+
+        if (settings.LogMaxMB < 0 || settings.LogMaxMB > Diagnostics.LogCleanupPolicy.MaxMaxMB)
+        {
+            settings.LogMaxMB = Diagnostics.LogCleanupPolicy.DefaultMaxMB;
+            warnings.Add($"日志占用上限非法：已改回默认 {Diagnostics.LogCleanupPolicy.DefaultMaxMB} MB");
         }
 
         if (settings.TraceKeyCount < 0) settings.TraceKeyCount = 0;

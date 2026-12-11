@@ -35,7 +35,7 @@ Windows 键盘宏工具的重写版。旧仓库（`../KeyboardMacroTool/`）冻�
 # 构建（本机的 dotnet 需要特殊调用方式，见下方"环境注意"）
 powershell -File tools/dotnet.ps1 build KeyboardMacroTool.sln
 
-# 全部常驻测试（234 个单元用例 + 写路径自测 + 布局检查 + 配置存储 + 插件 + 动作插件，约 40 秒）
+# 全部常驻测试（263 个单元用例 + 写路径自测 + 布局检查 + 配置存储 + 插件 + 动作插件，约 40 秒）
 powershell -File tools/run-tests.ps1
 
 # 单元测试 + 完整压测验收（压测 1000 次 + 看门狗自愈 + 卡键恢复，约 2 分钟）
@@ -166,10 +166,35 @@ src/Kmt.Plugins.Web       网址插件 open_url（仓库里最小的完整插件
 src/Kmt.Plugins.Shell     执行 PowerShell 插件 powershell
 src/Kmt.Plugins.WindowTopmost  窗口置顶插件 toggle_topmost（唯一个 net8.0-windows）
 packaging/plugins-template     未编译的插件工程模板（随包进 plugins\_template\）
-tests/Kmt.Core.Tests     单元测试（234 个用例，零依赖 runner）
+tests/Kmt.Core.Tests     单元测试（263 个用例，零依赖 runner）
 tests/Kmt.TestPlugin     测试插件（坏插件形态 + 超时/熔断/校验用例的靶子）
 tests/Kmt.Stability.Harness  压测 + IPC 验收 + 配置/插件/布局自测
 ```
+
+## 日志
+
+两个进程（引擎、界面）各写一份日志，落在同一个目录：`…\KeyboardMacroTool\logs\`（`--config-dir` 指定别的目录时跟着走）。
+
+| 文件 | 谁写 | 内容 |
+|---|---|---|
+| `engine-yyyyMMdd.log` | 引擎 | 启动/停止、钩子安装与重装、配置应用、触发、慢回调、清理记录 |
+| `app-yyyyMMdd.log` | 界面 | 连接与握手、保存被拒、刷新异常、界面线程未处理异常（带堆栈） |
+
+**自动清理**（两项策略同时生效，任一超限即清理，界面上「高级 / 诊断」里可改、写进 `engine.json` 的 `settings`）：
+
+| 设置 | 默认 | 0 的含义 |
+|---|---|---|
+| `logRetainDays` | 7 天 | 不按天数清理 |
+| `logMaxMB` | 20 MB | 不按占用清理 |
+
+几条刻意定死的规则：
+
+- **各清各的**：引擎只删 `engine-*.log`，界面只删 `app-*.log`，共用一个阈值，互不删对方文件（没有跨进程删除竞争）；
+- **当天那份永远不删**：它正在被追加写；它自己就超上限时只在日志里记一条 WARN，第二天滚动后自动处理；
+- **改完立即生效**，最迟 30 秒内清理一次（不必重启引擎）；
+- 单个文件删不掉（被占用/无权限）只跳过并计数，不中断整轮。
+
+清理逻辑的**判定**是 `Kmt.Core` 里的纯函数（`LogCleanupPlanner.Plan`），真实删除由两个进程各自的 IO 层做 —— 所以"删哪些文件"这条可以由单元测试逐条钉住。
 
 ## 版本约定
 

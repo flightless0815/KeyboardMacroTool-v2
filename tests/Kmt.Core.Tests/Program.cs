@@ -28,6 +28,7 @@ internal static class Program
         cases.AddRange(PresetMigrationTests.Cases());
         cases.AddRange(PresetResolverTests.Cases());
         cases.AddRange(ConfigDiffTests.Cases());
+        cases.AddRange(LogPolicyTests.Cases());
         cases.AddRange(PresetFileLayoutTests.Cases());
         cases.AddRange(PresetEditorTests.Cases());
         cases.AddRange(ChannelLivenessTests.Cases());

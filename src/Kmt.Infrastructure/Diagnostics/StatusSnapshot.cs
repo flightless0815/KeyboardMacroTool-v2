@@ -141,6 +141,24 @@ public sealed class StatusSnapshot
     [JsonPropertyName("logQueueBytes")] public long LogQueueBytes { get; set; }
     [JsonPropertyName("logDroppedMessages")] public long LogDroppedMessages { get; set; }
 
+    // ---- 日志清理（0.2.1 本地增量）：引擎只统计自己那份 engine-*.log ----
+    // 界面自己那份（app-*.log）由界面自己扫描并在「高级 / 诊断」里显示，两个进程各清各的前缀。
+
+    /// <summary>本前缀当前的文件个数。</summary>
+    [JsonPropertyName("logFiles")] public int LogFiles { get; set; }
+
+    /// <summary>本前缀当前占用的字节数。</summary>
+    [JsonPropertyName("logBytes")] public long LogBytes { get; set; }
+
+    /// <summary>上次清理的时间（ISO 8601）；从未清理过为 null。</summary>
+    [JsonPropertyName("logLastCleanupAt")] public string? LogLastCleanupAt { get; set; }
+
+    /// <summary>上次清理删掉的文件个数。</summary>
+    [JsonPropertyName("logLastCleanupDeleted")] public int LogLastCleanupDeleted { get; set; }
+
+    /// <summary>上次清理释放的字节数。</summary>
+    [JsonPropertyName("logLastCleanupFreedBytes")] public long LogLastCleanupFreedBytes { get; set; }
+
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
         WriteIndented = true,
