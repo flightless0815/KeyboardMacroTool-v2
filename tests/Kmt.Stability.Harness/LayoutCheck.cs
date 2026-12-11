@@ -1456,6 +1456,19 @@ internal static class LayoutCheck
                 }
             }
 
+            // 诊断（只打印、不算违规）：任何一个 AutoScroll 容器的"内容高度 vs 可视高度 + 滚动条"。
+            // 专门用来暴露"内容比可视区高、却因为行高被算少而连滚动条都没出现"的那一类 ——
+            // 实测症状是最后一行被挤掉一半且滚不上来（那一行文字换行成了三行，行高却按单行报）。
+            if (child is ScrollableControl { AutoScroll: true } scroller && scroller.Controls.Count > 0)
+            {
+                int contentHeight = scroller.DisplayRectangle.Height;
+                bool reachable = contentHeight <= scroller.ClientSize.Height + 2 || scroller.VerticalScroll.Visible;
+
+                Console.WriteLine($"  [INFO] {path} 内容 {contentHeight}px / 可视 {scroller.ClientSize.Height}px，" +
+                                  $"纵向滚动条：{(scroller.VerticalScroll.Visible ? "有" : "无")}" +
+                                  (reachable ? "" : "  ← 内容超出且无滚动条，最后几行滚不到！"));
+            }
+
             // 网格里"某一行高得离谱"：AutoSize 行的高度本该由内容决定，
             // 若它比该行最高的控件还高出好几倍，说明测量时列宽/内容还没确定好 —— 实测见过一行 738px
             // 而实际内容只要 42px（症状就是"最后一项前面多了一大段空白"）。
@@ -1520,6 +1533,26 @@ internal static class LayoutCheck
                     Console.WriteLine($"  [INFO] {Describe(grid)} 内容 {contentHeight}px / 可视 {grid.ClientSize.Height}px，" +
                                       $"纵向滚动条：{(grid.VerticalScroll.Visible ? "有" : "无")}" +
                                       (reachable ? "" : "  ← 内容超出且无滚动条，最后几行滚不到！"));
+                }
+
+                // 诊断：逐行打印高度与控件（"某几行为什么把面板撑高"只看总数是查不出来的）。
+                if (Environment.GetEnvironmentVariable("KMT_LAYOUT_ROWS") == "1")
+                {
+                    for (int row = 0; row < grid.RowCount && row < heights.Length; row++)
+                    {
+                        string what = string.Join(" | ", grid.Controls.Cast<Control>()
+                            .Where(control => grid.GetRow(control) == row)
+                            .Select(control => control switch
+                            {
+                                Label label => $"Label(\"{Trim(label.Text, 20)}\") {label.Width}×{label.Height}",
+                                Button button => $"Button(\"{Trim(button.Text, 12)}\") {button.Width}×{button.Height}",
+                                NumericUpDown spin => $"Spin {spin.Width}×{spin.Height}",
+                                CheckBox check => $"Check(\"{Trim(check.Text, 14)}\") {check.Width}×{check.Height}",
+                                _ => $"{control.GetType().Name} {control.Width}×{control.Height}",
+                            }));
+
+                        Console.WriteLine($"  [ROW ] {Describe(grid)} 第 {row} 行 = {heights[row]}px ：{what}");
+                    }
                 }
             }
 
@@ -1591,5 +1624,11 @@ internal static class LayoutCheck
     {
         string flat = text.Replace("\r", " ").Replace("\n", " ");
         return flat.Length <= 20 ? flat : flat[..20] + "…";
+    }
+
+    private static string Trim(string text, int max)
+    {
+        string flat = text.Replace("\r", " ").Replace("\n", " ");
+        return flat.Length <= max ? flat : flat[..max] + "…";
     }
 }

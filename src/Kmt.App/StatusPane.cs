@@ -114,36 +114,44 @@ internal sealed class StatusPane : UserControl
         eventPanel.Controls.Add(_events);
         eventPanel.Controls.Add(eventHeader);
 
-        // 高级/诊断用网格排"标签 + 控件"，一行一项。
-        // 列的角色很关键：**标签列必须是 AutoSize**、输入列才是 Percent。
+        // 高级/诊断用网格排"标签 + 控件"。列的角色很关键：**标签列必须是 AutoSize**、输入列才是 Percent。
         // 反过来的话，AutoSize 行会在"列宽还没确定"时去测量标签，长标签被当成要换行几十行，
         // 行高直接涨到 700 多像素 —— 实测症状就是"最后一项前面多了一大段空白"。
+        //
+        // 4 列 = 两对"标签 + 数值"并能并排（日志两项 / 追踪两项各占一行），
+        // 这样同样几项的高度从 552px 压到 ~420px，状态区（<see cref="Theme.StatusHeight"/> = 300）
+        // 默认高度下基本不用滚；真塞不下时由网格自己滚动（AutoScroll 的滚动条就在右侧，看得见）。
+        //
+        // 列宽：标签 AutoSize、输入框 Absolute。**输入列不能用 Percent** —— 这类窄面板里 Percent 会把
+        // 数值框压到 1px（实测上下箭头全被裁掉）；也正因为用了 Absolute，标签必须写短，
+        // 「0 = 不清理」这类说明放进 tooltip，否则一行加起来会超过面板宽度。
         var advancedGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 2,
             AutoScroll = true,
-            Padding = new Padding(6, 22, 6, 6),
+            ColumnCount = 4,
+            Padding = new Padding(0, 2, 0, 2),
         };
+        int inputWidth = Theme.Scale(this, 80);
         advancedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        advancedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        advancedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, inputWidth + Theme.Scale(this, 14)));
+        advancedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        advancedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, inputWidth + Theme.Scale(this, 14)));
 
-        AddAdvanced(advancedGrid, _logVerbose);
-        AddAdvanced(advancedGrid, _logTriggers);
+        AddAdvancedPair(advancedGrid, "保留天数", _retainDays, "占用上限 MB", _logMaxMB, inputWidth);
+        AddAdvanced(advancedGrid, _logUsage);
+        AddAdvancedPair(advancedGrid, "按键追踪条数", _traceKeys, "Raw 追踪条数", _traceRaw, inputWidth);
+        AddAdvancedPair(advancedGrid, "前台探测间隔 (ms)", _pollMs, null, null, inputWidth);
+        AddAdvancedChecks(advancedGrid, _logVerbose, _logTriggers);
         AddAdvanced(advancedGrid, _autostart);
         AddAdvanced(advancedGrid, _autostartHint);
         AddAdvanced(advancedGrid, _cleanAutostart);
-        AddAdvanced(advancedGrid, "日志保留天数（0 = 不按天数清理）", _retainDays);
-        AddAdvanced(advancedGrid, "日志占用上限 (MB，0 = 不按占用清理)", _logMaxMB);
-        AddAdvanced(advancedGrid, _logUsage);
 
         _advancedGrid = advancedGrid;
         _logUsage.Height = TextRenderer.MeasureText("国Ag", _logUsage.Font).Height;
         _advancedGrid.SizeChanged += (_, _) => SetLogUsageText(_logUsage.Text);
-        AddAdvanced(advancedGrid, "记录按键条数", _traceKeys);
-        AddAdvanced(advancedGrid, "记录 Raw 条数", _traceRaw);
-        AddAdvanced(advancedGrid, "前台探测间隔(ms)", _pollMs);
 
+        _advanced.Padding = new Padding(6, 20, 6, 6);
         _advanced.Controls.Clear();
         _advanced.Controls.Add(advancedGrid);
 
@@ -228,15 +236,60 @@ internal sealed class StatusPane : UserControl
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         full.Dock = DockStyle.Fill;
         full.Margin = new Padding(0, 2, 0, 2);
+
+        // 按钮不要 AutoSize：AutoSize + Dock=Fill 在 AutoSize 行里会把这一行撑到 129px
+        // （实测：一个按钮占了三行的高度，正好把最后一项挤出可视区）。
+        if (full is Button button)
+        {
+            button.AutoSize = false;
+            button.Height = Theme.Scale(grid, 24);
+        }
+
         grid.Controls.Add(full, 0, row);
-        grid.SetColumnSpan(full, 2);
+        grid.SetColumnSpan(full, 4);
     }
 
-    private static void AddAdvanced(TableLayoutPanel grid, string label, Control input)
+    /// <summary>
+    /// 一行里放两组"标签 + 输入"（列 0/1 与 2/3）。右侧传 null 时整行只放左边一组。
+    ///
+    /// 为什么要并排：状态区高度是固定的（<see cref="Theme.StatusHeight"/>），一行一项时这几项加起来
+    /// 552px，比可视区高出一倍多；两两并排后降到 ~350px，默认窗口高度下基本不用滚。
+    /// </summary>
+    private static void AddAdvancedPair(TableLayoutPanel grid, string label, Control input,
+        string? rightLabel, Control? rightInput, int inputWidth)
     {
         int row = grid.RowCount++;
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+        AddAdvancedCell(grid, row, 0, label, input, inputWidth);
+
+        if (rightLabel is not null && rightInput is not null)
+        {
+            AddAdvancedCell(grid, row, 2, rightLabel, rightInput, inputWidth);
+        }
+    }
+
+    /// <summary>一行里放两个复选框（各占一对列）。</summary>
+    private static void AddAdvancedChecks(TableLayoutPanel grid, CheckBox left, CheckBox right)
+    {
+        int row = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        left.AutoSize = true;
+        left.Anchor = AnchorStyles.Left;
+        left.Margin = new Padding(0, 4, 12, 4);
+        grid.Controls.Add(left, 0, row);
+        grid.SetColumnSpan(left, 2);
+
+        right.AutoSize = true;
+        right.Anchor = AnchorStyles.Left;
+        right.Margin = new Padding(0, 4, 8, 4);
+        grid.Controls.Add(right, 2, row);
+        grid.SetColumnSpan(right, 2);
+    }
+
+    private static void AddAdvancedCell(TableLayoutPanel grid, int row, int column, string label, Control input, int inputWidth)
+    {
         var text = new Label
         {
             Text = label,
@@ -245,14 +298,13 @@ internal sealed class StatusPane : UserControl
             Margin = new Padding(0, 8, 10, 0),
         };
 
-        // 输入框给固定宽度并靠左：它在 Percent 列里如果 Dock=Fill 会被拉成一整条，
-        // 而数值框本身只需要一个数字的宽度。
-        input.Width = Theme.Scale(input, 90);
+        // 输入框给固定宽度并靠左：列已经是 Absolute，这里把宽度对齐同一口径即可。
+        input.Width = inputWidth;
         input.Anchor = AnchorStyles.Left;
         input.Margin = new Padding(0, 4, 0, 4);
 
-        grid.Controls.Add(text, 0, row);
-        grid.Controls.Add(input, 1, row);
+        grid.Controls.Add(text, column, row);
+        grid.Controls.Add(input, column + 1, row);
     }
 
     /// <summary>用户点了「立即刷新」。</summary>
@@ -370,11 +422,14 @@ internal sealed class StatusPane : UserControl
 
             string exe = EngineExePath ?? "(未知：界面没拿到引擎路径)";
             string command = AutostartEntry.BuildCommand(exe, Profile, EngineConfigDirectory);
+
+            // 只写结论、不贴路径：完整命令行放在 tooltip 里。
+            // 贴出来会换行成三、四排（绝对路径很长），把整个高级区撑高一大截 —— 实测正是它让"前台探测间隔"滚不到。
             _autostartHint.Text = installed is null
-                ? $"将启动：{Shorten(command)}"
+                ? "将启动：勾选后写入当前用户的启动项"
                 : installed == command
-                    ? $"已启用：{Shorten(installed)}"
-                    : $"已启用但指向别处：{Shorten(installed)}（勾选一次会改指到当前这份）";
+                    ? "已启用：指向当前这份"
+                    : "已启用但指向别处（勾选一次会改指到当前这份）";
 
             _tips.SetToolTip(_autostart, installed is null
                 ? "勾选后立即写入当前用户的启动项（不需要管理员）:\n" + command
@@ -386,9 +441,6 @@ internal sealed class StatusPane : UserControl
             _binding = false;
         }
     }
-
-    private static string Shorten(string text, int max = 70) =>
-        text.Length <= max ? text : "…" + text[^max..];
 
     /// <summary>
     /// 勾选/取消自启动：**立即**写或删注册表。失败时说明原因并把复选框回滚到真实状态（不谎报）。

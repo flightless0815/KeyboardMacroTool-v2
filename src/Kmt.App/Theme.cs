@@ -29,7 +29,13 @@ internal static class Theme
 
     public const int SidebarWidth = 250;
     public const int EditorWidth = 400;
-    public const int StatusHeight = 220;
+
+    /// <summary>
+    /// 底部状态区（状态行 + 最近事件 + 高级/诊断）的高度。0.2.1 从 220 提到 300：
+    /// 高级/诊断里现在有九行（日志两项、占用提示、追踪两项、轮询、三个开关、自启动提示、清理按钮），
+    /// 220 经 DPI 缩放后只剩约 283px 可视，得滚一整屏才能看到「前台探测间隔」。
+    /// </summary>
+    public const int StatusHeight = 300;
     public const int EventRows = 20;
     public const int RowHeight = 24;
 
